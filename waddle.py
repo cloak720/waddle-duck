@@ -17,7 +17,7 @@ import time
 import tkinter as tk
 from datetime import date
 
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 APP_NAME = "Waddle"
 KEY = "#ff00fe"          # transparent colour key
@@ -167,9 +167,9 @@ class DuckArt:
         key = (step, wing, eye, beak, d, squash, tilt)
         img = self.cache.get(key)
         if img is None:
-            if len(self.cache) > 900:
+            if len(self.cache) > 2500:
                 self.cache.clear()
-            img = ImageTk.PhotoImage(self.render(*key))
+            img = self.render(*key, flatten=False)
             self.cache[key] = img
         return img
 
@@ -315,6 +315,124 @@ class DuckArt:
 
 
 # --------------------------------------------------------------------------- #
+# true per-pixel-alpha window (smooth edges, soft shadows, fading effects)
+# --------------------------------------------------------------------------- #
+class LayeredWindow:
+    """Shows an RGBA image on the Tk window using Win32 UpdateLayeredWindow."""
+
+    def __init__(self, root, w, h):
+        from ctypes import wintypes as wt
+        u32, g32 = ctypes.windll.user32, ctypes.windll.gdi32
+        self.u32, self.g32 = u32, g32
+        vp = ctypes.c_void_p
+        u32.GetDC.restype = vp
+        u32.GetAncestor.restype = vp
+        u32.GetAncestor.argtypes = [vp, ctypes.c_uint]
+        u32.GetWindowLongW.argtypes = [vp, ctypes.c_int]
+        u32.SetWindowLongW.argtypes = [vp, ctypes.c_int, ctypes.c_long]
+        g32.CreateCompatibleDC.restype = vp
+        g32.CreateCompatibleDC.argtypes = [vp]
+        g32.CreateDIBSection.restype = vp
+        g32.CreateDIBSection.argtypes = [vp, vp, ctypes.c_uint, ctypes.POINTER(vp), vp, ctypes.c_uint32]
+        g32.SelectObject.restype = vp
+        g32.SelectObject.argtypes = [vp, vp]
+
+        class POINT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        class SIZE(ctypes.Structure):
+            _fields_ = [("cx", ctypes.c_long), ("cy", ctypes.c_long)]
+
+        class BLEND(ctypes.Structure):
+            _fields_ = [("op", ctypes.c_ubyte), ("flags", ctypes.c_ubyte),
+                        ("alpha", ctypes.c_ubyte), ("fmt", ctypes.c_ubyte)]
+
+        class BMIH(ctypes.Structure):
+            _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG),
+                        ("biPlanes", wt.WORD), ("biBitCount", wt.WORD),
+                        ("biCompression", wt.DWORD), ("biSizeImage", wt.DWORD),
+                        ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG),
+                        ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD)]
+
+        self.POINT, self.SIZE = POINT, SIZE
+        u32.UpdateLayeredWindow.argtypes = [vp, vp, ctypes.POINTER(POINT), ctypes.POINTER(SIZE),
+                                            vp, ctypes.POINTER(POINT), ctypes.c_uint32,
+                                            ctypes.POINTER(BLEND), ctypes.c_uint32]
+        root.update_idletasks()
+        self.hwnd = u32.GetAncestor(root.winfo_id(), 2)          # GA_ROOT
+        ex = u32.GetWindowLongW(self.hwnd, -20)                   # GWL_EXSTYLE
+        u32.SetWindowLongW(self.hwnd, -20, ex | 0x80000 | 0x80)   # LAYERED | TOOLWINDOW
+
+        self.w, self.h = w, h
+        bmi = BMIH(ctypes.sizeof(BMIH), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+        self.screen_dc = u32.GetDC(None)
+        self.mem_dc = g32.CreateCompatibleDC(self.screen_dc)
+        self.bits = vp()
+        self.bitmap = g32.CreateDIBSection(self.mem_dc, ctypes.byref(bmi), 0,
+                                           ctypes.byref(self.bits), None, 0)
+        g32.SelectObject(self.mem_dc, self.bitmap)
+        self.blend = BLEND(0, 0, 255, 1)                          # AC_SRC_OVER, AC_SRC_ALPHA
+
+    def show(self, img, x, y):
+        r, g, b, a = img.convert("RGBa").split()                  # premultiplied alpha
+        data = Image.merge("RGBA", (b, g, r, a)).tobytes()        # BGRA for Windows
+        ctypes.memmove(self.bits, data, len(data))
+        self.u32.UpdateLayeredWindow(self.hwnd, self.screen_dc,
+                                     ctypes.byref(self.POINT(int(x), int(y))),
+                                     ctypes.byref(self.SIZE(self.w, self.h)), self.mem_dc,
+                                     ctypes.byref(self.POINT(0, 0)), 0,
+                                     ctypes.byref(self.blend), 2)  # ULW_ALPHA
+
+
+UI_SS = 3          # supersampling for bubbles and labels
+_fonts = {}
+
+
+def ui_font(kind, px):
+    """kind: 'regular' | 'semibold' | 'symbol'; px: pixel size."""
+    key = (kind, px)
+    if key not in _fonts:
+        names = {"regular": ["segoeui.ttf", "arial.ttf"],
+                 "semibold": ["seguisb.ttf", "segoeuib.ttf", "arialbd.ttf"],
+                 "symbol": ["seguisym.ttf", "segoeui.ttf", "arial.ttf"]}[kind]
+        for n in names:
+            try:
+                _fonts[key] = ImageFont.truetype(n, px)
+                break
+            except OSError:
+                continue
+        else:
+            _fonts[key] = ImageFont.load_default()
+    return _fonts[key]
+
+
+def hex_rgb(h, a=255):
+    h = h.lstrip("#")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), a)
+
+
+def soft_shadow(size, box, radius, k):
+    """Blurred drop shadow layer for a rounded box (all coords already scaled by k)."""
+    sh = Image.new("RGBA", size, (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle(box, radius=radius, fill=(30, 40, 80, 60))
+    return sh.filter(ImageFilter.GaussianBlur(4 * k))
+
+
+def wrap_text(text, font, max_w):
+    lines, cur = [], ""
+    for word in text.split():
+        trial = (cur + " " + word).strip()
+        if font.getlength(trial) <= max_w or not cur:
+            cur = trial
+        else:
+            lines.append(cur)
+            cur = word
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+# --------------------------------------------------------------------------- #
 # the duck
 # --------------------------------------------------------------------------- #
 class Duck:
@@ -326,15 +444,21 @@ class Duck:
         self.root.title(APP_NAME)
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
-        self.root.configure(bg=KEY)
-        try:
-            self.root.attributes("-transparentcolor", KEY)
-        except tk.TclError:
-            pass
+        self.root.geometry(f"{W}x{H}+-3000+-3000")
 
-        self.c = tk.Canvas(self.root, width=W, height=H, bg=KEY, highlightthickness=0)
+        self.c = tk.Canvas(self.root, width=W, height=H, highlightthickness=0, bd=0)
         self.c.pack()
         self.art = DuckArt()
+        self.win = LayeredWindow(self.root, W, H)
+        try:
+            ctypes.windll.winmm.timeBeginPeriod(1)    # smooth ~45 fps timer
+        except Exception:
+            pass
+        self.prewarm = self.prewarm_keys()
+        self.ui_cache = {}
+        self.btn_rects = {}
+        self.bubble_rect = None
+        self.hover = None
 
         self.wl, self.wt, self.wr, self.wb = work_area(self.root)
         self.ground = self.wb - H
@@ -392,16 +516,35 @@ class Duck:
     # ---------------- events ----------------
     def bind_events(self):
         c = self.c
-        c.tag_bind("duck", "<ButtonPress-1>", self.on_press)
-        c.tag_bind("duck", "<B1-Motion>", self.on_drag)
-        c.tag_bind("duck", "<ButtonRelease-1>", self.on_release)
-        c.tag_bind("duck", "<Button-3>", self.popup_menu)
-        c.tag_bind("bubble", "<Button-3>", self.popup_menu)
-        c.tag_bind("btn_done", "<Button-1>", lambda e: self.done())
-        c.tag_bind("btn_snooze", "<Button-1>", lambda e: self.snooze())
-        for tag in ("btn_done", "btn_snooze", "duck"):
-            c.tag_bind(tag, "<Enter>", lambda e: c.config(cursor="hand2"))
-            c.tag_bind(tag, "<Leave>", lambda e: c.config(cursor=""))
+        c.bind("<ButtonPress-1>", self.on_down)
+        c.bind("<B1-Motion>", lambda e: self.dragging and self.on_drag(e))
+        c.bind("<ButtonRelease-1>", lambda e: self.dragging and self.on_release(e))
+        c.bind("<Button-3>", self.popup_menu)
+        c.bind("<Motion>", self.on_motion)
+
+    def hit(self, x, y):
+        if self.reminder:
+            for name, (x1, y1, x2, y2) in self.btn_rects.items():
+                if x1 <= x <= x2 and y1 <= y <= y2:
+                    return name
+        if abs(x - W / 2) <= DSP / 2 and FEET_Y - DSP * 0.9 <= y <= FEET_Y + 4:
+            return "duck"
+        return None
+
+    def on_down(self, e):
+        what = self.hit(e.x, e.y)
+        if what == "done":
+            self.done()
+        elif what == "snooze":
+            self.snooze()
+        elif what == "duck":
+            self.on_press(e)
+
+    def on_motion(self, e):
+        what = self.hit(e.x, e.y)
+        if what != self.hover:
+            self.hover = what
+            self.c.config(cursor="hand2" if what else "")
 
     def on_press(self, e):
         self.dragging = True
@@ -606,7 +749,6 @@ class Duck:
         self.vy = -11
         self.flap = 30
         self.next_hop = time.time() + 2.2
-        self.pop_text("!")
         if self.cfg["sound"]:
             quack(2)
 
@@ -634,6 +776,21 @@ class Duck:
     def say(self, text, seconds):
         self.toast = (text, time.time() + seconds)
 
+    def prewarm_keys(self):
+        keys = set()
+        for d in (1, -1):
+            for amp in (8, 10):
+                for i in range(64):
+                    ph = i / 64 * math.tau
+                    step = int((ph / math.tau) * 8) % 8
+                    tilt = int(round(math.sin(ph) * amp / 3) * 3) * d
+                    for eye in ("open", "wide"):
+                        keys.add((step, 0, eye, False, d, 1.0, tilt))
+            for eye in ("open", "wide", "blink", "happy"):
+                for wing in (0, 1, 2):
+                    keys.add((-1, wing, eye, False, d, 1.0, 0))
+        return sorted(keys, key=str)
+
     # ---------------- coming & going ----------------
     def enter(self, visit=None):
         """Run in from a screen edge."""
@@ -649,6 +806,7 @@ class Duck:
         self.particles.clear()
         self.place()
         self.root.deiconify()
+        self.render_frame()
         self.root.attributes("-topmost", True)
 
     def leave(self):
@@ -765,7 +923,7 @@ class Duck:
         r = random.uniform
         if kind == "dust":
             p = dict(x=fx + r(-6, 6), y=fy - r(0, 6), vx=-self.dir * r(0.3, 1.8), vy=-r(0.2, 1.0),
-                     g=0.0, life=24, size=r(4, 8), color="#dfe4f5")
+                     g=0.0, life=20, size=r(2, 4), color="#dfe4f5")
         elif kind == "confetti":
             p = dict(x=hx, y=hy, vx=r(-5, 5), vy=r(-10, -4), g=0.35, life=80, size=r(3, 5),
                      color=random.choice(CONFETTI))
@@ -805,36 +963,59 @@ class Duck:
                 alive.append(p)
         self.particles = alive[-150:]
 
-    def draw_particles(self, back):
-        c = self.c
+    def draw_particles(self, frame, back):
+        d = ImageDraw.Draw(frame, "RGBA")
         for p in self.particles:
             if (p["kind"] == "dust") != back:
                 continue
             x, y = p["x"] - self.x, p["y"] - self.y
             t = p["life"] / p["max"]
             k = p["kind"]
+            fade = min(1.0, t * 3)
             if k == "dust":
                 s = p["size"] * (1.8 - t)
-                c.create_oval(x - s, y - s, x + s, y + s, fill=p["color"], outline="")
+                d.ellipse([x - s, y - s, x + s, y + s], fill=(214, 220, 240, int(110 * t)))
             elif k == "confetti":
                 s = p["size"]
+                col = hex_rgb(p["color"], int(255 * fade))
                 if (p["life"] // 4) % 2:
-                    c.create_rectangle(x - s, y - s / 2, x + s, y + s / 2, fill=p["color"], outline="")
+                    d.rectangle([x - s, y - s / 2, x + s, y + s / 2], fill=col)
                 else:
-                    c.create_rectangle(x - s / 2, y - s, x + s / 2, y + s, fill=p["color"], outline="")
+                    d.rectangle([x - s / 2, y - s, x + s / 2, y + s], fill=col)
             elif k == "drop":
                 s = p["size"]
-                c.create_polygon(x, y - s * 1.8, x + s, y, x, y + s, x - s, y, smooth=True,
-                                 fill=p["color"], outline="")
+                d.ellipse([x - s, y - s, x + s, y + s], fill=hex_rgb(p["color"], int(230 * fade)))
+                d.polygon([(x - s * 0.8, y - s * 0.5), (x, y - s * 2), (x + s * 0.8, y - s * 0.5)],
+                          fill=hex_rgb(p["color"], int(230 * fade)))
+            elif k == "text":
+                pill = self.pill_image(p["text"])
+                if fade < 1:
+                    pill = pill.copy()
+                    pill.putalpha(pill.getchannel("A").point(lambda v: int(v * fade)))
+                px, py = int(x - pill.width / 2), int(y - pill.height / 2)
+                if 0 <= px <= W - pill.width and 0 <= py <= H - pill.height:
+                    frame.alpha_composite(pill, (px, py))
             else:
                 size = int(p["size"] + (1 - t) * 6) if p.get("grow") else int(p["size"])
-                if k == "text":
-                    t_id = c.create_text(x, y, text=p["text"], font=(FONT_SEMI, 9), fill=INK)
-                    x1, y1, x2, y2 = c.bbox(t_id)
-                    pill = self.rrect(x1 - 8, y1 - 3, x2 + 8, y2 + 3, 9, fill="white", outline=INK, width=1.5)
-                    c.tag_lower(pill, t_id)
-                else:
-                    c.create_text(x, y, text=p["text"], font=(FONT, size), fill=p["color"])
+                f = ui_font("symbol" if k in ("note", "heart") else "semibold", int(size * 1.33))
+                d.text((x, y), p["text"], font=f, anchor="mm",
+                       fill=hex_rgb(p["color"], int(255 * fade)))
+
+    def pill_image(self, text):
+        key = ("pill", text)
+        if key not in self.ui_cache:
+            k = UI_SS
+            f = ui_font("semibold", 12 * k)
+            tw = f.getlength(text)
+            w, h = int(tw + 18 * k), int(22 * k)
+            img = Image.new("RGBA", (w + 8 * k, h + 8 * k), (0, 0, 0, 0))
+            img.alpha_composite(soft_shadow(img.size, [4 * k, 6 * k, w + 4 * k, h + 6 * k], h // 2, k / 2))
+            dd = ImageDraw.Draw(img)
+            dd.rounded_rectangle([4 * k, 4 * k, w + 4 * k, h + 4 * k], radius=h // 2,
+                                 fill="white", outline=INK, width=int(1.5 * k))
+            dd.text((w / 2 + 4 * k, h / 2 + 4 * k), text, font=f, fill=INK, anchor="mm")
+            self.ui_cache[key] = img.resize((img.width // k, img.height // k), Image.LANCZOS)
+        return self.ui_cache[key]
 
     def on_ground(self):
         return self.y >= self.ground and self.vy == 0
@@ -913,6 +1094,7 @@ class Duck:
     # ---------------- simulation ----------------
     def tick(self):
         now = time.time()
+        self.frame_start = now
         self.tick_n += 1
         self.walking = False
         self.handle_cmds()
@@ -930,6 +1112,10 @@ class Duck:
         if self.mode == "hidden":
             if self.queue:
                 self.enter()
+            else:
+                for _ in range(3):                  # pre-draw common poses while idle
+                    if self.prewarm:
+                        self.art.get(*self.prewarm.pop())
             self.root.after(300, self.tick)
             return
         if self.mode == "leaving" and self.queue:      # changed our mind
@@ -1008,8 +1194,6 @@ class Duck:
                     self.flap = 16
                     self.beak_until = now + 0.4
                     self.next_hop = now + 2.2
-                    if random.random() < 0.5:
-                        self.pop_text(random.choice(["Hey!", "Psst!", "Quack!!", "Look!"]))
             elif self.leave_at and now >= self.leave_at:
                 self.leave()
             else:
@@ -1034,67 +1218,86 @@ class Duck:
             self.root.attributes("-topmost", True)
             self.next_topmost = now + 5
 
-        self.place()
-        self.draw()
-        self.root.after(TICK_MS, self.tick)
+        self.render_frame()
+        spent = int((time.time() - self.frame_start) * 1000)
+        self.root.after(max(4, TICK_MS - spent), self.tick)
 
     def place(self):
         self.root.geometry(f"{W}x{H}+{int(self.x)}+{int(self.y)}")
 
-    # ---------------- drawing ----------------
-    def draw(self):
-        self.c.delete("all")
-        self.draw_particles(back=True)
-        self.draw_duck()
+    # ---------------- drawing (one RGBA frame per tick) ----------------
+    def render_frame(self):
+        frame = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        self.draw_particles(frame, back=True)
+        self.draw_duck(frame)
+        self.btn_rects = {}
         if self.reminder:
-            self.draw_reminder()
+            frame.alpha_composite(self.reminder_layer())
         elif self.toast:
-            self.draw_toast(self.toast[0])
-        self.draw_particles(back=False)
+            frame.alpha_composite(self.toast_layer(self.toast[0]))
+        self.draw_particles(frame, back=False)
+        self.win.show(frame, self.x, self.y)
 
-    def rrect(self, x1, y1, x2, y2, r, **kw):
-        pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
-               x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
-        return self.c.create_polygon(pts, smooth=True, **kw)
+    def bubble_shape(self, d, img, box, k):
+        """White card + tail with a thin navy outline and a soft shadow."""
+        x1, y1, x2, y2 = [v * k for v in box]
+        tip_x = (W / 2 + self.dir * 22) * k
+        cx = W / 2 * k
+        img.alpha_composite(soft_shadow(img.size, [x1, y1 + 3 * k, x2, y2 + 3 * k], 16 * k, k))
+        d.rounded_rectangle([x1, y1, x2, y2], radius=16 * k, fill="white", outline=INK, width=2 * k)
+        d.polygon([(cx - 9 * k, y2 - 2 * k), (cx + 9 * k, y2 - 2 * k), (tip_x, y2 + 14 * k)], fill="white")
+        d.line([(cx - 9 * k, y2), (tip_x, y2 + 14 * k)], fill=INK, width=2 * k)
+        d.line([(cx + 9 * k, y2), (tip_x, y2 + 14 * k)], fill=INK, width=2 * k)
 
-    def bubble(self, x1, y1, x2, y2):
-        """White card with a thin navy doodle outline and a small tail."""
-        c = self.c
-        tip_x = W / 2 + self.dir * 22
-        self.rrect(x1, y1, x2, y2, 16, fill="white", outline=INK, width=2, tags="bubble")
-        c.create_polygon(W / 2 - 9, y2 - 2, W / 2 + 9, y2 - 2, tip_x, y2 + 14,
-                         fill="white", outline="", tags="bubble")
-        c.create_line(W / 2 - 9, y2, tip_x, y2 + 14, fill=INK, width=2)
-        c.create_line(W / 2 + 9, y2, tip_x, y2 + 14, fill=INK, width=2)
+    def toast_layer(self, text):
+        key = ("toast", text, self.dir)
+        if key not in self.ui_cache:
+            k = UI_SS
+            f = ui_font("regular", 13 * k)
+            lines = wrap_text(text, f, (W - 60) * k)
+            lh = 18 * k
+            tw = max(f.getlength(s) for s in lines)
+            cy = (FEET_Y - 92) * k
+            th = lh * len(lines)
+            box = (W / 2 - tw / k / 2 - 16, (cy - th / 2) / k - 10,
+                   W / 2 + tw / k / 2 + 16, (cy + th / 2) / k + 10)
+            img = Image.new("RGBA", (W * k, H * k), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            self.bubble_shape(d, img, box, k)
+            for i, s in enumerate(lines):
+                d.text((W / 2 * k, cy - th / 2 + lh * (i + 0.5)), s, font=f, fill=INK, anchor="mm")
+            self.ui_cache[key] = img.resize((W, H), Image.LANCZOS)
+            if len(self.ui_cache) > 120:
+                self.ui_cache.clear()
+                self.ui_cache[key] = img.resize((W, H), Image.LANCZOS)
+        return self.ui_cache[key]
 
-    def draw_toast(self, text):
-        c = self.c
-        t = c.create_text(W / 2, FEET_Y - 92, text=text, width=W - 60, justify="center",
-                          font=(FONT, 10), fill=INK, tags="bubble")
-        x1, y1, x2, y2 = c.bbox(t)
-        c.delete(t)
-        self.bubble(x1 - 16, y1 - 10, x2 + 16, y2 + 10)
-        c.create_text(W / 2, FEET_Y - 92, text=text, width=W - 60, justify="center",
-                      font=(FONT, 10), fill=INK, tags="bubble")
-
-    def draw_reminder(self):
-        c = self.c
+    def reminder_layer(self):
         top = 8
-        self.bubble(16, top, W - 16, top + 112)
+        x_done, x_snooze, by = W - 30 - 92, W - 30 - 92 - 100, top + 80
+        self.btn_rects = {"done": (x_done, by, x_done + 92, by + 24),
+                          "snooze": (x_snooze, by, x_snooze + 92, by + 24)}
+        key = ("rem", self.reminder, self.cfg["water_count"], self.cfg["daily_goal"], self.dir)
+        if key in self.ui_cache:
+            return self.ui_cache[key]
+
+        k = UI_SS
+        img = Image.new("RGBA", (W * k, H * k), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        self.bubble_shape(d, img, (16, top, W - 16, top + 112), k)
         if self.reminder == "water":
             title = "Did you drink water?"
             body = f"{self.cfg['water_count']} of {self.cfg['daily_goal']} glasses today"
-            done_label = "I drank it"
-            accent = WATER
+            done_label, accent = "I drank it", WATER
         else:
             title = "Time for a break"
             body = "Stand up, stretch, rest your eyes"
-            done_label = "Done"
-            accent = "#f7c03e"
+            done_label, accent = "Done", "#f7c03e"
 
-        c.create_oval(34, top + 20, 42, top + 28, fill=accent, outline="")
-        c.create_text(50, top + 24, text=title, anchor="w", font=(FONT_SEMI, 12), fill=INK)
-        c.create_text(34, top + 50, text=body, anchor="w", font=(FONT, 9), fill=MUTED)
+        S = lambda *v: [a * k for a in v]
+        d.ellipse(S(34, top + 20, 42, top + 28), fill=accent)
+        d.text(S(50, top + 24), title, font=ui_font("semibold", 16 * k), fill=INK, anchor="lm")
+        d.text(S(34, top + 50), body, font=ui_font("regular", 12 * k), fill=MUTED, anchor="lm")
 
         if self.reminder == "water":   # progress dots
             goal = max(1, self.cfg["daily_goal"])
@@ -1102,19 +1305,33 @@ class Duck:
             gap = min(18, (W - 80) / goal)
             for i in range(goal):
                 x = 38 + i * gap
-                c.create_oval(x - 4, top + 66, x + 4, top + 74,
-                              fill=WATER if i < n else "white", outline=INK, width=1.5)
+                d.ellipse(S(x - 4, top + 66, x + 4, top + 74),
+                          fill=WATER if i < n else "white", outline=INK, width=int(1.5 * k))
 
-        def button(x1, label, tag, fill, fg):
-            y1 = top + 80
-            self.rrect(x1, y1, x1 + 92, y1 + 24, 12, fill=fill, outline=INK, width=2, tags=tag)
-            c.create_text(x1 + 46, y1 + 12, text=label, font=(FONT_SEMI, 9), fill=fg, tags=tag)
+        def button(x1, label, fill, fg):
+            d.rounded_rectangle(S(x1, by, x1 + 92, by + 24), radius=12 * k, fill=fill,
+                                outline=INK, width=2 * k)
+            d.text(S(x1 + 46, by + 12), label, font=ui_font("semibold", 12 * k), fill=fg, anchor="mm")
 
-        button(W - 30 - 92, done_label, "btn_done", INK, "white")
-        button(W - 30 - 92 - 100, "Snooze 5m", "btn_snooze", "white", INK)
+        button(x_done, done_label, INK, "white")
+        button(x_snooze, "Snooze 5m", "white", INK)
+        layer = img.resize((W, H), Image.LANCZOS)
+        self.ui_cache[key] = layer
+        return layer
 
-    def draw_duck(self):
-        c = self.c
+    def glass_image(self):
+        if "glass" not in self.ui_cache:
+            k = 4
+            img = Image.new("RGBA", (16 * k, 22 * k), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            d.polygon([(2 * k, 2 * k), (14 * k, 2 * k), (12.5 * k, 20 * k), (3.5 * k, 20 * k)],
+                      fill="white", outline=INK, width=2 * k)
+            d.polygon([(3.6 * k, 9 * k), (12.4 * k, 9 * k), (11.6 * k, 18.5 * k), (4.4 * k, 18.5 * k)],
+                      fill=WATER)
+            self.ui_cache["glass"] = img.resize((16, 22), Image.LANCZOS)
+        return self.ui_cache["glass"]
+
+    def draw_duck(self, frame):
         now = time.time()
         airborne = self.y < self.ground - 1
 
@@ -1164,20 +1381,24 @@ class Duck:
         tilt = int(round(tilt / 3) * 3) * self.dir
 
         sq = round(self.squash * 20) / 20
-
-        img = self.art.get(step, wing, eye, beak, self.dir, sq, tilt)
+        sprite = self.art.get(step, wing, eye, beak, self.dir, sq, tilt)
         bob = -abs(math.sin(self.phase)) * 3 if self.walking and self.on_ground() else 0
-        c.create_image(W / 2, FEET_Y + (SP - GROUND_IN_SPRITE) * DUCK_SCALE + bob, image=img, anchor="s",
-                       tags="duck")
+        bottom = FEET_Y + (SP - GROUND_IN_SPRITE) * DUCK_SCALE + bob
+        x0 = int(W / 2 - DSP / 2)
+        y0 = max(0, min(H - DSP, int(bottom - DSP)))
+
+        # soft contact shadow on the ground
+        if not airborne or self.y > self.ground - 40:
+            d = ImageDraw.Draw(frame, "RGBA")
+            d.ellipse([W / 2 - 20, FEET_Y - 2, W / 2 + 20, FEET_Y + 3], fill=(40, 50, 90, 45))
+        frame.alpha_composite(sprite, (x0, y0))
 
         # small glass beside the duck during a water reminder
         if self.reminder == "water":
             gx = W / 2 - self.dir * 38
             gy = FEET_Y - 12 + math.sin(now * 5) * 2
-            c.create_polygon(gx - 6, gy - 9, gx + 6, gy - 9, gx + 5, gy + 9, gx - 5, gy + 9,
-                             fill="white", outline=INK, width=2, tags="duck")
-            c.create_polygon(gx - 5, gy - 2, gx + 5, gy - 2, gx + 4, gy + 8, gx - 4, gy + 8,
-                             fill=WATER, outline="", tags="duck")
+            g = self.glass_image()
+            frame.alpha_composite(g, (int(gx - 8), int(gy - 11)))
 
     def run(self):
         self.root.mainloop()
