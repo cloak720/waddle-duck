@@ -5,6 +5,7 @@ and reminds you to drink water and take breaks.
 Click the duck for a trick. Grab it and throw it. Right-click for options.
 """
 
+import collections
 import ctypes
 import json
 import math
@@ -25,20 +26,23 @@ W, H = 300, 300          # overlay window size
 FEET_Y = H - 8           # where the duck's feet touch the ground (canvas coords)
 TICK_MS = 22
 
-OUT = (59, 42, 32)       # cartoon outline colour
-YELLOW = (255, 214, 51)
-YELLOW_LIGHT = (255, 241, 168)
-YELLOW_SHADE = (247, 190, 30)
-ORANGE = (255, 140, 26)
-ORANGE_DARK = (214, 98, 10)
-BLUSH = (255, 140, 160)
+BODY = (246, 215, 118)        # soft butter yellow
+BODY_SHADE = (236, 199, 98)
+WING_COL = (235, 194, 88)
+BILL = (238, 155, 75)
+BILL_DARK = (214, 124, 52)
+FEET = (229, 138, 60)
+FEET_BACK = (205, 117, 46)
+EYE = (43, 43, 43)
 INK = "#2b2b2b"
-WATER = "#3fa9f5"
-FUN_FONT = "Comic Sans MS"
+MUTED = "#6b6b6b"
+WATER = "#7cc4ea"
+FONT = "Segoe UI"
+FONT_SEMI = "Segoe UI Semibold"
 
 PHRASES = ["Quack!", "Wheee!", "Quack quack!", "*waddle waddle*", "Zoom zoom!",
            "I'm a duck!", "Bread? Bread??", "Splish splash!", "Stay hydrated!", "Hehe"]
-CONFETTI = ["#ff5c8a", "#ffd93b", "#3fa9f5", "#2eb872", "#b46bff", "#ff8c1a"]
+CONFETTI = ["#f6d776", "#7cc4ea", "#f2a7a0", "#a8d5ba", "#c9b6e4"]
 
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".waddle_duck.json")
 DEFAULTS = {
@@ -168,11 +172,18 @@ class DuckArt:
             self.cache[key] = img
         return img
 
-    def render(self, step, wing, eye, beak, d, squash, tilt):
+    def icon(self):
+        img = self.render(-1, 0, "open", False, 1, 1.0, 0, flatten=False)
+        img = img.crop(img.getbbox())
+        side = max(img.size) + 8
+        sq = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+        sq.alpha_composite(img, ((side - img.width) // 2, (side - img.height) // 2))
+        return sq.resize((64, 64), Image.LANCZOS)
+
+    def render(self, step, wing, eye, beak, d, squash, tilt, flatten=True):
         big = Image.new("RGBA", (SP * SS, SP * SS), (0, 0, 0, 0))
         dr = ImageDraw.Draw(big)
-        ox, oy = 18, 24          # duck art origin inside sprite
-        lw = 3 * SS
+        ox, oy = 18, 24          # duck art origin inside sprite (feet line at y=126)
 
         def B(x1, y1, x2, y2):
             return [(x1 + ox) * SS, (y1 + oy) * SS, (x2 + ox) * SS, (y2 + oy) * SS]
@@ -180,75 +191,53 @@ class DuckArt:
         def pts(*p):
             return [((x + ox) * SS, (y + oy) * SS) for x, y in p]
 
-        # ---- feet (step: -1 standing, else 0..7 walk cycle) ----
+        # ---- legs & feet (step: -1 standing, else 0..7 walk cycle) ----
         if step < 0:
             swing, la, lb = 0, 0, 0
         else:
             a = step / 8 * math.tau
-            swing, la, lb = math.sin(a) * 9, max(0, math.sin(a)) * 7, max(0, -math.sin(a)) * 7
-        for fx, lift, col in ((50 - swing, lb, ORANGE_DARK), (66 + swing, la, ORANGE)):
-            dr.line(pts((fx + 4, 104), (fx + 2, 120 - lift)), fill=OUT, width=7 * SS)
-            dr.line(pts((fx + 4, 104), (fx + 2, 120 - lift)), fill=col, width=3 * SS)
-            dr.ellipse(B(fx - 6, 117 - lift, fx + 20, 128 - lift), fill=col, outline=OUT, width=lw)
+            swing, la, lb = math.sin(a) * 8, max(0, math.sin(a)) * 6, max(0, -math.sin(a)) * 6
+        for fx, lift, col in ((52 - swing, lb, FEET_BACK), (66 + swing, la, FEET)):
+            dr.line(pts((fx, 110), (fx, 123 - lift)), fill=col, width=3 * SS)
+            dr.ellipse(B(fx - 3, 120 - lift, fx + 12, 127 - lift), fill=col)
 
-        # ---- tail ----
-        dr.polygon(pts((22, 82), (2, 56), (12, 54), (24, 64), (36, 76)), fill=YELLOW,
-                   outline=OUT, width=lw)
-        # ---- body ----
-        dr.ellipse(B(12, 60, 104, 118), fill=YELLOW, outline=OUT, width=lw)
-        dr.ellipse(B(44, 84, 98, 114), fill=YELLOW_LIGHT)
+        # ---- one soft silhouette: tail + body + head ----
+        dr.polygon(pts((18, 88), (2, 58), (12, 56), (42, 74)), fill=BODY)
+        dr.ellipse(B(2, 54, 14, 64), fill=BODY)                    # rounded tail tip
+        dr.ellipse(B(14, 64, 108, 118), fill=BODY)
+        dr.ellipse(B(58, 14, 108, 64), fill=BODY)
+        dr.ellipse(B(64, 40, 102, 86), fill=BODY)                  # neck
 
-        # ---- wing (drawn on its own layer so it can rotate) ----
+        # ---- wing (own layer so it can rotate) ----
         layer = Image.new("RGBA", big.size, (0, 0, 0, 0))
-        ld = ImageDraw.Draw(layer)
-        ld.ellipse(B(22, 74, 66, 100), fill=YELLOW_SHADE, outline=OUT, width=lw)
-        ld.arc(B(30, 80, 60, 98), 20, 160, fill=OUT, width=2 * SS)
-        angle = {0: 0, 1: -40, 2: -70}[wing]
+        ImageDraw.Draw(layer).ellipse(B(34, 76, 80, 100), fill=WING_COL)
+        angle = {0: 0, 1: -35, 2: -65}[wing]
         if angle:
             layer = layer.rotate(angle, resample=Image.BICUBIC,
-                                 center=((62 + ox) * SS, (84 + oy) * SS))
+                                 center=((76 + ox) * SS, (84 + oy) * SS))
         big.alpha_composite(layer)
 
-        # ---- hair tuft ----
-        dr.ellipse(B(66, -6, 78, 16), fill=YELLOW, outline=OUT, width=lw)
-        dr.ellipse(B(76, -2, 92, 12), fill=YELLOW, outline=OUT, width=lw)
-        # ---- head ----
-        dr.ellipse(B(44, 6, 112, 74), fill=YELLOW, outline=OUT, width=lw)
-
-        # ---- beak ----
+        # ---- bill ----
         if beak:
-            dr.ellipse(B(96, 50, 124, 72), fill=(150, 40, 40), outline=OUT, width=lw)   # mouth
-            dr.ellipse(B(98, 58, 126, 74), fill=ORANGE_DARK, outline=OUT, width=lw)     # lower
-            dr.ellipse(B(98, 38, 134, 54), fill=ORANGE, outline=OUT, width=lw)          # upper
+            dr.ellipse(B(100, 46, 122, 58), fill=BILL_DARK)
+            dr.ellipse(B(100, 34, 128, 46), fill=BILL)
         else:
-            dr.ellipse(B(98, 50, 126, 64), fill=ORANGE_DARK, outline=OUT, width=lw)
-            dr.ellipse(B(98, 40, 134, 56), fill=ORANGE, outline=OUT, width=lw)
-            dr.arc(B(104, 46, 128, 58), 10, 170, fill=OUT, width=2 * SS)
+            dr.ellipse(B(100, 37, 128, 51), fill=BILL)
 
-        # ---- blush ----
-        dr.ellipse(B(84, 54, 100, 63), fill=BLUSH)
-        dr.ellipse(B(56, 52, 68, 60), fill=BLUSH)
-
-        # ---- eyes: far eye then near eye ----
-        for ex1, ey1, ex2, ey2 in ((64, 24, 82, 50), (82, 20, 104, 50)):
-            cxm, cym = (ex1 + ex2) / 2, (ey1 + ey2) / 2
-            if eye in ("open", "wide"):
-                grow = 2 if eye == "wide" else 0
-                dr.ellipse(B(ex1 - grow, ey1 - grow, ex2 + grow, ey2 + grow), fill="white",
-                           outline=OUT, width=lw)
-                pr = 4 if eye == "wide" else 6
-                px = cxm + 2
-                dr.ellipse(B(px - pr, cym - pr - 1, px + pr, cym + pr + 3), fill=(25, 20, 18))
-                dr.ellipse(B(px - 1, cym - pr, px + 3, cym - pr + 4), fill="white")
-            elif eye == "happy":
-                dr.arc(B(ex1, cym - 4, ex2, cym + 10), 200, 340, fill=OUT, width=4 * SS)
-            elif eye == "blink":
-                dr.line(pts((ex1 + 1, cym + 2), (ex2 - 1, cym + 2)), fill=OUT, width=4 * SS)
-            elif eye == "sleep":
-                dr.arc(B(ex1, cym - 8, ex2, cym + 6), 20, 160, fill=OUT, width=4 * SS)
-            elif eye == "dizzy":
-                dr.line(pts((ex1 + 3, cym - 6), (ex2 - 3, cym + 6)), fill=OUT, width=4 * SS)
-                dr.line(pts((ex1 + 3, cym + 6), (ex2 - 3, cym - 6)), fill=OUT, width=4 * SS)
+        # ---- eye ----
+        ex, ey = 88, 34
+        if eye in ("open", "wide"):
+            r = 5 if eye == "wide" else 3.6
+            dr.ellipse(B(ex - r, ey - r, ex + r, ey + r), fill=EYE)
+            if eye == "wide":
+                dr.ellipse(B(ex - 1, ey - 3, ex + 1.5, ey - 0.5), fill="white")
+        elif eye == "happy":
+            dr.arc(B(ex - 5, ey - 2, ex + 5, ey + 6), 200, 340, fill=EYE, width=int(2.2 * SS))
+        elif eye in ("blink", "sleep"):
+            dr.arc(B(ex - 5, ey - 6, ex + 5, ey + 3), 20, 160, fill=EYE, width=int(2.2 * SS))
+        elif eye == "dizzy":
+            dr.line(pts((ex - 4, ey - 4), (ex + 4, ey + 4)), fill=EYE, width=2 * SS)
+            dr.line(pts((ex - 4, ey + 4), (ex + 4, ey - 4)), fill=EYE, width=2 * SS)
 
         img = big.resize((SP, SP), Image.LANCZOS)
 
@@ -271,12 +260,13 @@ class DuckArt:
         if d < 0:
             img = img.transpose(Image.FLIP_LEFT_RIGHT)
 
-        # flatten onto the colour key with a hard alpha edge (no pink fringe)
-        alpha = img.getchannel("A")
-        solid = Image.new("RGBA", img.size, OUT + (255,))
-        solid.alpha_composite(img)
+        if not flatten:
+            return img
+
+        # flatten onto the colour key with a hard alpha edge
+        alpha = img.getchannel("A").point(lambda a: 255 if a > 120 else 0)
         out = Image.new("RGB", img.size, KEY_RGB)
-        out.paste(solid.convert("RGB"), mask=alpha.point(lambda a: 255 if a > 100 else 0))
+        out.paste(img.convert("RGB"), mask=alpha)
         return out
 
 
@@ -304,8 +294,8 @@ class Duck:
 
         self.wl, self.wt, self.wr, self.wb = work_area(self.root)
         self.ground = self.wb - H
-        self.x = float(random.randint(self.wl, max(self.wl, self.wr - W)))
-        self.y = float(self.wt)          # drop in from the top!
+        self.x = float(self.wl - W)       # starts off-screen
+        self.y = float(self.ground)
         self.vx = 0.0
         self.vy = 0.0
         self.dir = 1
@@ -337,14 +327,24 @@ class Duck:
         self.toast = None             # (text, until)
         self.next_hop = 0.0
         self.paused = False
+        self.mode = "hidden"            # hidden | entering | present | leaving
+        self.leave_at = None
+        self.visit = None
+        self.goal_x = 0.0
+        self.cmds = collections.deque()  # commands from the tray thread
+        self.tray = None
+        self.quitting = False
+        self.next_title = 0.0
         now = time.time()
         self.next_water = now + self.cfg["water_minutes"] * 60
         self.next_break = now + self.cfg["break_minutes"] * 60
 
         self.build_menu()
         self.bind_events()
-        self.say("Quack! Reporting for hydration duty!", 3.5)
-        self.place()
+        self.root.withdraw()
+        self.start_tray()
+        self.enter(visit=4)
+        self.say("Hi! I'll pop in when it's time for water or a break.", 4)
         self.tick()
 
     # ---------------- events ----------------
@@ -415,7 +415,7 @@ class Duck:
         elif trick == "hearts":
             self.vy = -6 if self.on_ground() else self.vy
             for _ in range(5):
-                self.emit("heart", text="♥", color="#ff5c8a")
+                self.emit("heart", text="♥", color="#f2a7a0")
             self.happy_until = now + 1.5
         elif trick == "dance":
             self.set_action("dance", 2.5)
@@ -436,6 +436,7 @@ class Duck:
         m.add_command(label="Remind me to take a break now", command=lambda: self.trigger("break"))
         m.add_command(label="I just drank water (+1)", command=self.log_water)
         m.add_command(label="Do a dance!", command=lambda: self.set_action("dance", 4))
+        m.add_command(label="Go hide", command=lambda: self.snooze() if self.reminder else self.leave())
         m.add_separator()
 
         self.water_var = tk.IntVar(value=self.cfg["water_minutes"])
@@ -470,7 +471,7 @@ class Duck:
         m.add_checkbutton(label="Start with Windows", variable=self.startup_var,
                           command=lambda: set_startup(self.startup_var.get()))
         m.add_separator()
-        m.add_command(label="Quit Waddle", command=self.root.destroy)
+        m.add_command(label="Quit Waddle", command=self.quit)
         self.menu = m
 
     def popup_menu(self, e):
@@ -506,14 +507,13 @@ class Duck:
         if self.paused:
             self.queue.clear()
             self.reminder = None
-            self.say("Okay, I'll be quiet.", 2.5)
-            self.set_action("sleep", 8)
+            self.say("Okay, I'll be quiet.", 2)
+            self.leave_at = time.time() + 2
         else:
             now = time.time()
             self.next_water = now + self.cfg["water_minutes"] * 60
             self.next_break = now + self.cfg["break_minutes"] * 60
-            self.say("I'm back on duty!", 2.5)
-            self.set_action("dance", 2)
+            self.say("I'm back on duty!", 2)
 
     def toggle_sound(self):
         self.cfg["sound"] = self.sound_var.get()
@@ -533,8 +533,11 @@ class Duck:
         save_config(self.cfg)
         self.next_water = time.time() + self.cfg["water_minutes"] * 60
         n, g = self.cfg["water_count"], self.cfg["daily_goal"]
-        self.say("GOAL REACHED! You're amazing!" if n == g else f"Nice! {n}/{g} glasses today", 3)
+        if self.mode == "hidden":
+            return
+        self.say("Daily goal reached. Nice work!" if n == g else f"Nice! {n} of {g} glasses today", 3)
         self.celebrate(drops=True, big=(n == g))
+        self.leave_at = time.time() + 3
 
     def celebrate(self, drops=False, big=False):
         now = time.time()
@@ -561,7 +564,7 @@ class Duck:
         self.vy = -11
         self.flap = 30
         self.next_hop = time.time() + 2.2
-        self.pop_text("!!", "#ff3b3b", 20)
+        self.pop_text("!")
         if self.cfg["sound"]:
             quack(2)
 
@@ -573,6 +576,7 @@ class Duck:
             self.next_break = time.time() + self.cfg["break_minutes"] * 60
             self.say("Welcome back! Feeling fresh?", 3)
             self.celebrate()
+            self.leave_at = time.time() + 3
 
     def snooze(self):
         kind, self.reminder = self.reminder, None
@@ -581,11 +585,133 @@ class Duck:
             self.next_water = later
         elif kind == "break":
             self.next_break = later
-        self.say(f"Fiiine. Asking again in {self.cfg['snooze_minutes']} min.", 2.5)
+        self.say(f"Okay, back in {self.cfg['snooze_minutes']} min.", 2)
         self.set_action("idle", 2)
+        self.leave_at = time.time() + 2
 
     def say(self, text, seconds):
         self.toast = (text, time.time() + seconds)
+
+    # ---------------- coming & going ----------------
+    def enter(self, visit=None):
+        """Run in from a screen edge."""
+        from_left = random.random() < 0.5
+        span = self.wr - self.wl - W
+        self.x = float(self.wl - W + 30) if from_left else float(self.wr - 30)
+        self.y, self.vx, self.vy = float(self.ground), 0.0, 0.0
+        self.dir = 1 if from_left else -1
+        self.goal_x = self.wl + span * random.uniform(0.25, 0.75)
+        self.mode = "entering"
+        self.leave_at = None
+        self.visit = visit
+        self.particles.clear()
+        self.place()
+        self.root.deiconify()
+        self.root.attributes("-topmost", True)
+
+    def leave(self):
+        """Run off the nearest screen edge."""
+        if self.mode in ("hidden", "leaving"):
+            return
+        self.reminder = None
+        centre = self.x + W / 2
+        to_left = (centre - self.wl) < (self.wr - centre)
+        self.goal_x = float(self.wl - W + 20) if to_left else float(self.wr - 20)
+        self.mode = "leaving"
+        self.leave_at = None
+        self.pop_text(random.choice(["Bye!", "See you soon", "Quack!"]))
+
+    def hide(self):
+        self.mode = "hidden"
+        self.toast = None
+        self.particles.clear()
+        self.root.withdraw()
+
+    def start_tray(self):
+        try:
+            import pystray
+        except Exception:
+            return
+
+        def cmd(*c):
+            return lambda icon, item: self.cmds.append(c)
+
+        def every(key, values):
+            return pystray.Menu(*[
+                pystray.MenuItem(f"{v} min", cmd("set", key, v), radio=True,
+                                 checked=lambda item, v=v: self.cfg[key] == v)
+                for v in values])
+
+        menu = pystray.Menu(
+            pystray.MenuItem("Show Waddle", cmd("show"), default=True),
+            pystray.MenuItem("Remind me to drink now", cmd("water")),
+            pystray.MenuItem("Remind me to take a break now", cmd("break")),
+            pystray.MenuItem("I just drank water (+1)", cmd("drank")),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Water reminder every", every("water_minutes", (1, 15, 20, 30, 45, 60, 90))),
+            pystray.MenuItem("Break reminder every", every("break_minutes", (1, 25, 30, 45, 50, 60, 90, 120))),
+            pystray.MenuItem("Pause reminders", cmd("pause"), checked=lambda item: self.paused),
+            pystray.MenuItem("Quack sound", cmd("sound"), checked=lambda item: self.cfg["sound"]),
+            pystray.MenuItem("Start with Windows", cmd("startup"), checked=lambda item: startup_enabled()),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Quit", cmd("quit")),
+        )
+        self.tray = pystray.Icon("waddle", self.art.icon(), APP_NAME, menu)
+        self.tray.run_detached()
+
+    def handle_cmds(self):
+        while self.cmds:
+            c = self.cmds.popleft()
+            name = c[0]
+            if name == "show":
+                if self.mode in ("hidden", "leaving"):
+                    self.enter(visit=8)
+                    self.say(f"Water today: {self.cfg['water_count']} of {self.cfg['daily_goal']}", 3)
+            elif name in ("water", "break"):
+                self.trigger(name)
+            elif name == "drank":
+                self.log_water()
+            elif name == "set":
+                (self.water_var if c[1] == "water_minutes" else self.break_var).set(c[2])
+                self.apply_intervals()
+            elif name == "pause":
+                self.pause_var.set(not self.paused)
+                self.toggle_pause()
+            elif name == "sound":
+                self.sound_var.set(not self.cfg["sound"])
+                self.toggle_sound()
+            elif name == "startup":
+                on = not startup_enabled()
+                set_startup(on)
+                self.startup_var.set(on)
+            elif name == "quit":
+                self.quit()
+                return
+
+    def update_tray_title(self, now):
+        if not self.tray or now < self.next_title:
+            return
+        self.next_title = now + 20
+        if self.paused:
+            title = "Waddle \u00b7 paused"
+        else:
+            w = max(0, int((self.next_water - now) / 60))
+            b = max(0, int((self.next_break - now) / 60))
+            title = (f"Waddle \u00b7 {self.cfg['water_count']}/{self.cfg['daily_goal']} glasses\n"
+                     f"Water in {w} min \u00b7 break in {b} min")
+        try:
+            self.tray.title = title
+        except Exception:
+            pass
+
+    def quit(self):
+        self.quitting = True
+        if self.tray:
+            try:
+                self.tray.stop()
+            except Exception:
+                pass
+        self.root.destroy()
 
     # ---------------- particles ----------------
     def head_pos(self):
@@ -597,7 +723,7 @@ class Duck:
         r = random.uniform
         if kind == "dust":
             p = dict(x=fx + r(-6, 6), y=fy - r(0, 6), vx=-self.dir * r(0.3, 1.8), vy=-r(0.2, 1.0),
-                     g=0.0, life=24, size=r(4, 8), color="#d8d2c4")
+                     g=0.0, life=24, size=r(4, 8), color="#e9e5dc")
         elif kind == "confetti":
             p = dict(x=hx, y=hy, vx=r(-5, 5), vy=r(-10, -4), g=0.35, life=80, size=r(3, 5),
                      color=random.choice(CONFETTI))
@@ -605,14 +731,14 @@ class Duck:
             p = dict(x=hx, y=hy, vx=r(-3.5, 3.5), vy=r(-8, -3), g=0.4, life=60, size=r(3, 5),
                      color=WATER)
         elif kind == "note":
-            p = dict(x=hx, y=hy, vx=r(-1.5, 1.5), vy=-r(1.2, 2), g=0.0, life=45, size=r(13, 17),
+            p = dict(x=hx, y=hy, vx=r(-1.5, 1.5), vy=-r(1.2, 2), g=0.0, life=45, size=r(11, 14),
                      text=random.choice(["♪", "♫"]), color=random.choice(CONFETTI))
         elif kind == "z":
             p = dict(x=hx + self.dir * 10, y=hy, vx=self.dir * 0.6, vy=-0.8, g=0.0, life=70,
-                     size=10, text="z", color="#7f8cff", grow=True)
+                     size=9, text="z", color="#9aa5c4", grow=True)
         elif kind == "heart":
             p = dict(x=hx + r(-15, 15), y=hy, vx=r(-1.5, 1.5), vy=-r(1.5, 3), g=0.02, life=50,
-                     size=r(14, 20), text=text, color=color)
+                     size=r(11, 15), text=text, color=color)
         else:  # popup text
             p = dict(x=hx, y=hy - 25, vx=r(-0.3, 0.3), vy=-1.0, g=0.015, life=60, size=size,
                      text=text, color=color or "white")
@@ -659,12 +785,15 @@ class Duck:
                 c.create_polygon(x, y - s * 1.8, x + s, y, x, y + s, x - s, y, smooth=True,
                                  fill=p["color"], outline="")
             else:
-                size = int(p["size"] + (1 - t) * 10) if p.get("grow") else int(p["size"])
-                font = (FUN_FONT, size, "bold")
-                c.create_text(x + 2, y + 2, text=p["text"], font=font, fill="#3b2a20")
-                c.create_text(x, y, text=p["text"], font=font, fill=p["color"])
+                size = int(p["size"] + (1 - t) * 6) if p.get("grow") else int(p["size"])
+                if k == "text":
+                    t_id = c.create_text(x, y, text=p["text"], font=(FONT_SEMI, 9), fill=INK)
+                    x1, y1, x2, y2 = c.bbox(t_id)
+                    pill = self.rrect(x1 - 8, y1 - 3, x2 + 8, y2 + 3, 9, fill="white", outline="")
+                    c.tag_lower(pill, t_id)
+                else:
+                    c.create_text(x, y, text=p["text"], font=(FONT, size), fill=p["color"])
 
-    # ---------------- behaviour ----------------
     def on_ground(self):
         return self.y >= self.ground and self.vy == 0
 
@@ -744,6 +873,10 @@ class Duck:
         now = time.time()
         self.tick_n += 1
         self.walking = False
+        self.handle_cmds()
+        if self.quitting:
+            return
+        self.update_tray_title(now)
 
         # reminders due?
         if not self.paused:
@@ -751,7 +884,16 @@ class Duck:
                 self.trigger("water")
             if now >= self.next_break:
                 self.trigger("break")
-        if self.reminder is None and self.queue and not self.dragging:
+
+        if self.mode == "hidden":
+            if self.queue:
+                self.enter()
+            self.root.after(300, self.tick)
+            return
+        if self.mode == "leaving" and self.queue:      # changed our mind
+            self.mode = "present"
+        if (self.mode == "present" and self.reminder is None and self.queue
+                and not self.dragging):
             self.start_reminder(self.queue.pop(0))
 
         # physics
@@ -789,14 +931,36 @@ class Duck:
             self.x += self.vx
 
             lo, hi = self.wl - W / 2 + 55, self.wr - W / 2 - 55
-            if self.x < lo:
+            if self.mode != "present":
+                pass
+            elif self.x < lo:
                 self.x, self.vx, self.dir = lo, abs(self.vx) * 0.6, 1
             elif self.x > hi:
                 self.x, self.vx, self.dir = hi, -abs(self.vx) * 0.6, -1
 
         # behaviour
         if not self.dragging and self.on_ground() and self.vx == 0:
-            if self.reminder:
+            if self.mode in ("entering", "leaving"):
+                dx = self.goal_x - self.x
+                spd = 9.0
+                if abs(dx) <= spd:
+                    self.x = self.goal_x
+                    if self.mode == "leaving":
+                        self.hide()
+                        self.root.after(300, self.tick)
+                        return
+                    self.mode = "present"
+                    self.set_action("idle", 0.8)
+                    if not self.queue:
+                        self.leave_at = now + (self.visit or 4)
+                else:
+                    self.dir = 1 if dx > 0 else -1
+                    self.x += self.dir * spd
+                    self.phase += 0.95
+                    self.walking = True
+                    if self.tick_n % 3 == 0:
+                        self.emit("dust")
+            elif self.reminder:
                 if now >= self.next_hop:
                     self.vy = -9
                     self.flap = 16
@@ -804,6 +968,8 @@ class Duck:
                     self.next_hop = now + 2.2
                     if random.random() < 0.5:
                         self.pop_text(random.choice(["Hey!", "Psst!", "Quack!!", "Look!"]))
+            elif self.leave_at and now >= self.leave_at:
+                self.leave()
             else:
                 if now >= self.action_until:
                     self.pick_action()
@@ -850,53 +1016,61 @@ class Duck:
         return self.c.create_polygon(pts, smooth=True, **kw)
 
     def bubble(self, x1, y1, x2, y2):
+        """Clean white card with a soft shadow and a small tail."""
         c = self.c
-        tip_x = W / 2 + self.dir * 26
-        self.rrect(x1 + 3, y1 + 4, x2 + 3, y2 + 4, 18, fill="#3b2a20", tags="bubble")  # shadow
-        self.rrect(x1, y1, x2, y2, 18, fill="white", outline="#3b2a20", width=3, tags="bubble")
-        c.create_polygon(W / 2 - 12, y2 - 2, W / 2 + 12, y2 - 2, tip_x, y2 + 20,
+        tip_x = W / 2 + self.dir * 22
+        self.rrect(x1 + 1, y1 + 3, x2 + 1, y2 + 3, 16, fill="#d9d9d9", tags="bubble")
+        c.create_polygon(W / 2 - 9, y2 + 2, W / 2 + 9, y2 + 2, tip_x + 1, y2 + 17,
+                         fill="#d9d9d9", outline="", tags="bubble")
+        self.rrect(x1, y1, x2, y2, 16, fill="white", outline="", tags="bubble")
+        c.create_polygon(W / 2 - 9, y2 - 1, W / 2 + 9, y2 - 1, tip_x, y2 + 14,
                          fill="white", outline="", tags="bubble")
-        c.create_line(W / 2 - 12, y2, tip_x, y2 + 20, fill="#3b2a20", width=3)
-        c.create_line(W / 2 + 12, y2, tip_x, y2 + 20, fill="#3b2a20", width=3)
 
     def draw_toast(self, text):
-        self.bubble(14, 44, W - 14, 104)
-        self.c.create_text(W / 2, 74, text=text, width=W - 50, justify="center",
-                           font=(FUN_FONT, 11, "bold"), fill=INK, tags="bubble")
+        c = self.c
+        t = c.create_text(W / 2, 80, text=text, width=W - 60, justify="center",
+                          font=(FONT, 10), fill=INK, tags="bubble")
+        x1, y1, x2, y2 = c.bbox(t)
+        c.delete(t)
+        self.bubble(x1 - 16, y1 - 10, x2 + 16, y2 + 10)
+        c.create_text(W / 2, 80, text=text, width=W - 60, justify="center",
+                      font=(FONT, 10), fill=INK, tags="bubble")
 
     def draw_reminder(self):
         c = self.c
-        wob = math.sin(time.time() * 8) * 2
-        self.bubble(8, 4 + wob, W - 8, 128 + wob)
+        top = 14
+        self.bubble(16, top, W - 16, top + 112)
         if self.reminder == "water":
-            title = "Water time!"
-            body = (f"Grab a glass of water!\n"
-                    f"Today: {self.cfg['water_count']}/{self.cfg['daily_goal']} glasses")
-            ix, iy = 34, 30 + wob
-            c.create_polygon(ix, iy - 13, ix + 10, iy + 3, ix, iy + 11, ix - 10, iy + 3,
-                             smooth=True, fill=WATER, outline="#1b7fc4", width=2)
-            done_label = "Drank it!"
+            title = "Time for some water"
+            body = f"{self.cfg['water_count']} of {self.cfg['daily_goal']} glasses today"
+            done_label = "Done"
+            accent = WATER
         else:
-            title = "Break time!"
-            body = "Stand up, stretch, and look at\nsomething far away for 20 s."
-            ix, iy = 34, 30 + wob
-            c.create_oval(ix - 11, iy - 11, ix + 11, iy + 11, fill="#fff4c2", outline=INK, width=2)
-            c.create_line(ix, iy, ix, iy - 7, fill=INK, width=2)
-            c.create_line(ix, iy, ix + 6, iy, fill=INK, width=2)
-            done_label = "Done!"
+            title = "Time for a break"
+            body = "Stand up, stretch, rest your eyes"
+            done_label = "Done"
+            accent = "#a8d5ba"
 
-        c.create_text(W / 2 + 12, 30 + wob, text=title, font=(FUN_FONT, 16, "bold"), fill="#ff6a3d")
-        c.create_text(W / 2, 66 + wob, text=body, font=(FUN_FONT, 10), fill="#444",
-                      justify="center")
+        c.create_oval(34, top + 20, 42, top + 28, fill=accent, outline="")
+        c.create_text(50, top + 24, text=title, anchor="w", font=(FONT_SEMI, 12), fill=INK)
+        c.create_text(34, top + 50, text=body, anchor="w", font=(FONT, 9), fill=MUTED)
 
-        def button(x1, label, tag, fill, outline):
-            y1 = 92 + wob
-            self.rrect(x1, y1, x1 + 118, y1 + 28, 12, fill=fill, outline=outline, width=2, tags=tag)
-            c.create_text(x1 + 59, y1 + 14, text=label, font=(FUN_FONT, 11, "bold"),
-                          fill="white", tags=tag)
+        if self.reminder == "water":   # progress dots
+            goal = max(1, self.cfg["daily_goal"])
+            n = min(self.cfg["water_count"], goal)
+            gap = min(18, (W - 80) / goal)
+            for i in range(goal):
+                x = 38 + i * gap
+                c.create_oval(x - 4, top + 66, x + 4, top + 74,
+                              fill=WATER if i < n else "#ececec", outline="")
 
-        button(22, done_label, "btn_done", "#2eb872", "#1f8a54")
-        button(W - 22 - 118, "Snooze 5m", "btn_snooze", "#8a8fa3", "#6b6f80")
+        def button(x1, label, tag, fill, fg):
+            y1 = top + 80
+            self.rrect(x1, y1, x1 + 100, y1 + 24, 12, fill=fill, outline="", tags=tag)
+            c.create_text(x1 + 50, y1 + 12, text=label, font=(FONT_SEMI, 9), fill=fg, tags=tag)
+
+        button(W - 34 - 100, done_label, "btn_done", INK, "white")
+        button(W - 34 - 210, "Later", "btn_snooze", "#f0f0f0", INK)
 
     def draw_duck(self):
         c = self.c
@@ -954,15 +1128,14 @@ class Duck:
         c.create_image(W / 2, FEET_Y + (SP - GROUND_IN_SPRITE), image=img, anchor="s",
                        tags="duck")
 
-        # tiny water glass when a water reminder is up
+        # small glass beside the duck during a water reminder
         if self.reminder == "water":
-            gx = W / 2 - self.dir * 78
-            gy = FEET_Y - 22 + math.sin(now * 6) * 3
-            c.create_polygon(gx - 11, gy - 16, gx + 11, gy - 16, gx + 8, gy + 16, gx - 8, gy + 16,
-                             fill="#e6f6ff", outline="#3b2a20", width=2, tags="duck")
-            c.create_polygon(gx - 9, gy - 4, gx + 9, gy - 4, gx + 7, gy + 14, gx - 7, gy + 14,
+            gx = W / 2 - self.dir * 74
+            gy = FEET_Y - 20 + math.sin(now * 5) * 2
+            c.create_polygon(gx - 9, gy - 14, gx + 9, gy - 14, gx + 7, gy + 14, gx - 7, gy + 14,
+                             fill="#eef7fc", outline="", tags="duck")
+            c.create_polygon(gx - 7.5, gy - 3, gx + 7.5, gy - 3, gx + 6, gy + 12, gx - 6, gy + 12,
                              fill=WATER, outline="", tags="duck")
-            c.create_line(gx - 6, gy - 12, gx - 4, gy + 10, fill="white", width=2)
 
     def run(self):
         self.root.mainloop()

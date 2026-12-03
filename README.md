@@ -1,18 +1,18 @@
-# Waddle 🦆
+# Waddle
 
-A cartoon duck that lives on top of your desktop, zooms, hops, dances and moonwalks
-along the taskbar, and reminds you to **drink water** and **take breaks**.
+A small, minimalist duck that reminds you to **drink water** and **take breaks** —
+then gets out of your way.
 
-- Always-on-top, transparent overlay — clicks pass through everywhere except the duck
+Waddle stays hidden off-screen. When a reminder is due it runs in along the taskbar,
+asks nicely, and runs back off the edge of the screen once you tap **Done** or **Later**.
+
 - Water reminders (default every 30 min) with a daily glass counter
 - Break reminders (default every 60 min) — stand up, stretch, rest your eyes
-- Snooze for 5 minutes, or mark it done
-- Grab the duck and **throw it** — it bounces, squashes and gets dizzy
-- Click the duck for a random trick (backflip, hearts, dance, zoom)
-- Random behaviors: running, hopping, dancing, spinning, moonwalking, napping
-- Confetti + splash celebration when you drink or finish a break
+- **Done** logs it, **Later** snoozes for 5 minutes — either way the duck leaves
+- Lives in the system tray between reminders
+- Soft, flat, minimalist duck with smooth animation
+- Click the duck for a little trick, or grab it and toss it
 - Optional "Start with Windows"
-- Smooth supersampled cartoon art (tkinter + Pillow)
 
 ## Run
 
@@ -21,17 +21,15 @@ pip install -r requirements.txt
 pythonw waddle.py
 ```
 
-(`python waddle.py` works too, it just keeps a console open.)
-
 ## Controls
 
-| Action | What happens |
+| Where | What |
 | --- | --- |
-| Left-click duck | Random trick + shows water progress |
-| Drag & release | Throw the duck! |
-| Right-click duck | Menu: remind now, intervals, daily goal, pause, sound, start with Windows, quit |
-| **Drank it! / Done!** | Logs it and resets the timer |
-| **Snooze 5m** | Asks again in 5 minutes |
+| Tray icon → **Show Waddle** | Call the duck over for a quick visit |
+| Tray icon menu | Remind now, log a glass, intervals, pause, sound, start with Windows, quit |
+| Reminder → **Done** / **Later** | Log it or snooze 5 min; the duck runs off-screen |
+| Click duck | Little trick + today's water count |
+| Right-click duck | Same options as the tray, plus **Go hide** |
 
 Settings and today's water count are saved to `~/.waddle_duck.json`.
 
@@ -41,7 +39,7 @@ Settings and today's water count are saved to `~/.waddle_duck.json`.
 ./build.ps1
 ```
 
-Produces `dist/WaddleDuck.exe`. Every push to `main` is also built automatically by
+Produces `dist/WaddleDuck.exe`. Every push to `main` is built automatically by
 GitHub Actions (download it from the workflow run's artifacts), and pushing a tag like
 `v1.0.0` publishes the exe as a release.
 
