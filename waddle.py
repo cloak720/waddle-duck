@@ -358,10 +358,11 @@ class LayeredWindow:
         u32.UpdateLayeredWindow.argtypes = [vp, vp, ctypes.POINTER(POINT), ctypes.POINTER(SIZE),
                                             vp, ctypes.POINTER(POINT), ctypes.c_uint32,
                                             ctypes.POINTER(BLEND), ctypes.c_uint32]
+        self.root = root
+        self.hwnd = None
+        self.failed = 0
         root.update_idletasks()
-        self.hwnd = u32.GetAncestor(root.winfo_id(), 2)          # GA_ROOT
-        ex = u32.GetWindowLongW(self.hwnd, -20)                   # GWL_EXSTYLE
-        u32.SetWindowLongW(self.hwnd, -20, ex | 0x80000 | 0x80)   # LAYERED | TOOLWINDOW
+        self.ensure_window()
 
         self.w, self.h = w, h
         bmi = BMIH(ctypes.sizeof(BMIH), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
@@ -373,15 +374,28 @@ class LayeredWindow:
         g32.SelectObject(self.mem_dc, self.bitmap)
         self.blend = BLEND(0, 0, 255, 1)                          # AC_SRC_OVER, AC_SRC_ALPHA
 
+    def ensure_window(self):
+        """Tk may (re)create its top-level window when it is first mapped, so
+        look it up every frame and make sure it is a layered window."""
+        hwnd = self.u32.GetAncestor(self.root.winfo_id(), 2)      # GA_ROOT
+        ex = self.u32.GetWindowLongW(hwnd, -20)                   # GWL_EXSTYLE
+        if not ex & 0x80000:
+            self.u32.SetWindowLongW(hwnd, -20, ex | 0x80000 | 0x80)   # LAYERED | TOOLWINDOW
+        self.hwnd = hwnd
+
     def show(self, img, x, y):
+        self.ensure_window()
         r, g, b, a = img.convert("RGBa").split()                  # premultiplied alpha
         data = Image.merge("RGBA", (b, g, r, a)).tobytes()        # BGRA for Windows
         ctypes.memmove(self.bits, data, len(data))
-        self.u32.UpdateLayeredWindow(self.hwnd, self.screen_dc,
+        ok = self.u32.UpdateLayeredWindow(self.hwnd, self.screen_dc,
                                      ctypes.byref(self.POINT(int(x), int(y))),
                                      ctypes.byref(self.SIZE(self.w, self.h)), self.mem_dc,
                                      ctypes.byref(self.POINT(0, 0)), 0,
                                      ctypes.byref(self.blend), 2)  # ULW_ALPHA
+        if not ok:
+            self.failed += 1
+        return bool(ok)
 
 
 UI_SS = 3          # supersampling for bubbles and labels
@@ -509,7 +523,9 @@ class Duck:
 
         self.build_menu()
         self.bind_events()
-        self.root.withdraw()
+        self.root.update()          # map the window once; never withdraw it (breaks layering)
+        self.blank = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        self.win.show(self.blank, -3000, -3000)
         self.start_tray()
         self.tick()
 
@@ -804,8 +820,6 @@ class Duck:
         self.leave_at = None
         self.visit = visit
         self.particles.clear()
-        self.place()
-        self.root.deiconify()
         self.render_frame()
         self.root.attributes("-topmost", True)
 
@@ -825,7 +839,7 @@ class Duck:
         self.mode = "hidden"
         self.toast = None
         self.particles.clear()
-        self.root.withdraw()
+        self.win.show(self.blank, -3000, -3000)   # fully transparent and off-screen
 
     def start_tray(self):
         try:
