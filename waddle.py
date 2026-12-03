@@ -158,6 +158,38 @@ GROUND_IN_SPRITE = 150   # feet line inside the sprite
 DUCK_SCALE = 0.40        # final on-screen size (~taskbar height)
 DSP = int(SP * DUCK_SCALE)
 
+# Display scaling. All positions/sizes in the code are in "logical" pixels (100%);
+# frames are rendered at physical resolution so nothing gets stretched/blurred.
+S = 1.0                  # physical pixels per logical pixel (1.25 at 125% scaling)
+PW, PH, PDSP = W, H, DSP
+
+
+def setup_dpi():
+    """Tell Windows we handle scaling ourselves, then size the render buffers."""
+    global S, PW, PH, PDSP
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)        # system DPI aware
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            return
+    try:
+        S = ctypes.windll.user32.GetDpiForSystem() / 96.0
+    except Exception:
+        dc = ctypes.windll.user32.GetDC(None)
+        S = ctypes.windll.gdi32.GetDeviceCaps(dc, 88) / 96.0  # LOGPIXELSX
+        ctypes.windll.user32.ReleaseDC(None, dc)
+    S = max(1.0, S)
+    PW, PH, PDSP = round(W * S), round(H * S), round(DSP * S)
+
+
+class Ev:
+    """A Tk mouse event converted to logical pixels."""
+    def __init__(self, e):
+        self.x, self.y = e.x / S, e.y / S
+        self.x_root, self.y_root = e.x_root / S, e.y_root / S
+
 
 class DuckArt:
     def __init__(self):
@@ -303,7 +335,7 @@ class DuckArt:
         if d < 0:
             img = img.transpose(Image.FLIP_LEFT_RIGHT)
 
-        img = img.resize((DSP, DSP), Image.LANCZOS)
+        img = img.resize((PDSP, PDSP), Image.LANCZOS)
         if not flatten:
             return img
 
@@ -454,16 +486,17 @@ class Duck:
         self.cfg = load_config()
         save_config(self.cfg)
 
+        setup_dpi()
         self.root = tk.Tk()
         self.root.title(APP_NAME)
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
-        self.root.geometry(f"{W}x{H}+-3000+-3000")
+        self.root.geometry(f"{PW}x{PH}+-3000+-3000")
 
-        self.c = tk.Canvas(self.root, width=W, height=H, highlightthickness=0, bd=0)
+        self.c = tk.Canvas(self.root, width=PW, height=PH, highlightthickness=0, bd=0)
         self.c.pack()
         self.art = DuckArt()
-        self.win = LayeredWindow(self.root, W, H)
+        self.win = LayeredWindow(self.root, PW, PH)
         try:
             ctypes.windll.winmm.timeBeginPeriod(1)    # smooth ~45 fps timer
         except Exception:
@@ -474,7 +507,7 @@ class Duck:
         self.bubble_rect = None
         self.hover = None
 
-        self.wl, self.wt, self.wr, self.wb = work_area(self.root)
+        self.wl, self.wt, self.wr, self.wb = [v / S for v in work_area(self.root)]
         self.ground = self.wb - H
         self.x = float(self.wl - W)       # starts off-screen
         self.y = float(self.ground)
@@ -524,7 +557,7 @@ class Duck:
         self.build_menu()
         self.bind_events()
         self.root.update()          # map the window once; never withdraw it (breaks layering)
-        self.blank = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        self.blank = Image.new("RGBA", (PW, PH), (0, 0, 0, 0))
         self.win.show(self.blank, -3000, -3000)
         self.start_tray()
         self.tick()
@@ -532,11 +565,11 @@ class Duck:
     # ---------------- events ----------------
     def bind_events(self):
         c = self.c
-        c.bind("<ButtonPress-1>", self.on_down)
-        c.bind("<B1-Motion>", lambda e: self.dragging and self.on_drag(e))
-        c.bind("<ButtonRelease-1>", lambda e: self.dragging and self.on_release(e))
+        c.bind("<ButtonPress-1>", lambda e: self.on_down(Ev(e)))
+        c.bind("<B1-Motion>", lambda e: self.dragging and self.on_drag(Ev(e)))
+        c.bind("<ButtonRelease-1>", lambda e: self.dragging and self.on_release(Ev(e)))
         c.bind("<Button-3>", self.popup_menu)
-        c.bind("<Motion>", self.on_motion)
+        c.bind("<Motion>", lambda e: self.on_motion(Ev(e)))
 
     def hit(self, x, y):
         if self.reminder:
@@ -982,22 +1015,22 @@ class Duck:
         for p in self.particles:
             if (p["kind"] == "dust") != back:
                 continue
-            x, y = p["x"] - self.x, p["y"] - self.y
+            x, y = (p["x"] - self.x) * S, (p["y"] - self.y) * S
             t = p["life"] / p["max"]
             k = p["kind"]
             fade = min(1.0, t * 3)
             if k == "dust":
-                s = p["size"] * (1.8 - t)
+                s = p["size"] * (1.8 - t) * S
                 d.ellipse([x - s, y - s, x + s, y + s], fill=(214, 220, 240, int(110 * t)))
             elif k == "confetti":
-                s = p["size"]
+                s = p["size"] * S
                 col = hex_rgb(p["color"], int(255 * fade))
                 if (p["life"] // 4) % 2:
                     d.rectangle([x - s, y - s / 2, x + s, y + s / 2], fill=col)
                 else:
                     d.rectangle([x - s / 2, y - s, x + s / 2, y + s], fill=col)
             elif k == "drop":
-                s = p["size"]
+                s = p["size"] * S
                 d.ellipse([x - s, y - s, x + s, y + s], fill=hex_rgb(p["color"], int(230 * fade)))
                 d.polygon([(x - s * 0.8, y - s * 0.5), (x, y - s * 2), (x + s * 0.8, y - s * 0.5)],
                           fill=hex_rgb(p["color"], int(230 * fade)))
@@ -1007,11 +1040,11 @@ class Duck:
                     pill = pill.copy()
                     pill.putalpha(pill.getchannel("A").point(lambda v: int(v * fade)))
                 px, py = int(x - pill.width / 2), int(y - pill.height / 2)
-                if 0 <= px <= W - pill.width and 0 <= py <= H - pill.height:
+                if 0 <= px <= PW - pill.width and 0 <= py <= PH - pill.height:
                     frame.alpha_composite(pill, (px, py))
             else:
                 size = int(p["size"] + (1 - t) * 6) if p.get("grow") else int(p["size"])
-                f = ui_font("symbol" if k in ("note", "heart") else "semibold", int(size * 1.33))
+                f = ui_font("symbol" if k in ("note", "heart") else "semibold", int(size * 1.33 * S))
                 d.text((x, y), p["text"], font=f, anchor="mm",
                        fill=hex_rgb(p["color"], int(255 * fade)))
 
@@ -1028,7 +1061,8 @@ class Duck:
             dd.rounded_rectangle([4 * k, 4 * k, w + 4 * k, h + 4 * k], radius=h // 2,
                                  fill="white", outline=INK, width=int(1.5 * k))
             dd.text((w / 2 + 4 * k, h / 2 + 4 * k), text, font=f, fill=INK, anchor="mm")
-            self.ui_cache[key] = img.resize((img.width // k, img.height // k), Image.LANCZOS)
+            self.ui_cache[key] = img.resize((round(img.width / k * S), round(img.height / k * S)),
+                                            Image.LANCZOS)
         return self.ui_cache[key]
 
     def on_ground(self):
@@ -1237,11 +1271,11 @@ class Duck:
         self.root.after(max(4, TICK_MS - spent), self.tick)
 
     def place(self):
-        self.root.geometry(f"{W}x{H}+{int(self.x)}+{int(self.y)}")
+        self.root.geometry(f"{PW}x{PH}+{round(self.x * S)}+{round(self.y * S)}")
 
     # ---------------- drawing (one RGBA frame per tick) ----------------
     def render_frame(self):
-        frame = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        frame = Image.new("RGBA", (PW, PH), (0, 0, 0, 0))
         self.draw_particles(frame, back=True)
         self.draw_duck(frame)
         self.btn_rects = {}
@@ -1250,7 +1284,7 @@ class Duck:
         elif self.toast:
             frame.alpha_composite(self.toast_layer(self.toast[0]))
         self.draw_particles(frame, back=False)
-        self.win.show(frame, self.x, self.y)
+        self.win.show(frame, round(self.x * S), round(self.y * S))
 
     def bubble_shape(self, d, img, box, k):
         """White card + tail with a thin navy outline and a soft shadow."""
@@ -1280,10 +1314,10 @@ class Duck:
             self.bubble_shape(d, img, box, k)
             for i, s in enumerate(lines):
                 d.text((W / 2 * k, cy - th / 2 + lh * (i + 0.5)), s, font=f, fill=INK, anchor="mm")
-            self.ui_cache[key] = img.resize((W, H), Image.LANCZOS)
+            self.ui_cache[key] = img.resize((PW, PH), Image.LANCZOS)
             if len(self.ui_cache) > 120:
                 self.ui_cache.clear()
-                self.ui_cache[key] = img.resize((W, H), Image.LANCZOS)
+                self.ui_cache[key] = img.resize((PW, PH), Image.LANCZOS)
         return self.ui_cache[key]
 
     def reminder_layer(self):
@@ -1308,10 +1342,10 @@ class Duck:
             body = "Stand up, stretch, rest your eyes"
             done_label, accent = "Done", "#f7c03e"
 
-        S = lambda *v: [a * k for a in v]
-        d.ellipse(S(34, top + 20, 42, top + 28), fill=accent)
-        d.text(S(50, top + 24), title, font=ui_font("semibold", 16 * k), fill=INK, anchor="lm")
-        d.text(S(34, top + 50), body, font=ui_font("regular", 12 * k), fill=MUTED, anchor="lm")
+        L = lambda *v: [a * k for a in v]
+        d.ellipse(L(34, top + 20, 42, top + 28), fill=accent)
+        d.text(L(50, top + 24), title, font=ui_font("semibold", 16 * k), fill=INK, anchor="lm")
+        d.text(L(34, top + 50), body, font=ui_font("regular", 12 * k), fill=MUTED, anchor="lm")
 
         if self.reminder == "water":   # progress dots
             goal = max(1, self.cfg["daily_goal"])
@@ -1319,17 +1353,17 @@ class Duck:
             gap = min(18, (W - 80) / goal)
             for i in range(goal):
                 x = 38 + i * gap
-                d.ellipse(S(x - 4, top + 66, x + 4, top + 74),
+                d.ellipse(L(x - 4, top + 66, x + 4, top + 74),
                           fill=WATER if i < n else "white", outline=INK, width=int(1.5 * k))
 
         def button(x1, label, fill, fg):
-            d.rounded_rectangle(S(x1, by, x1 + 92, by + 24), radius=12 * k, fill=fill,
+            d.rounded_rectangle(L(x1, by, x1 + 92, by + 24), radius=12 * k, fill=fill,
                                 outline=INK, width=2 * k)
-            d.text(S(x1 + 46, by + 12), label, font=ui_font("semibold", 12 * k), fill=fg, anchor="mm")
+            d.text(L(x1 + 46, by + 12), label, font=ui_font("semibold", 12 * k), fill=fg, anchor="mm")
 
         button(x_done, done_label, INK, "white")
         button(x_snooze, "Snooze 5m", "white", INK)
-        layer = img.resize((W, H), Image.LANCZOS)
+        layer = img.resize((PW, PH), Image.LANCZOS)
         self.ui_cache[key] = layer
         return layer
 
@@ -1342,7 +1376,7 @@ class Duck:
                       fill="white", outline=INK, width=2 * k)
             d.polygon([(3.6 * k, 9 * k), (12.4 * k, 9 * k), (11.6 * k, 18.5 * k), (4.4 * k, 18.5 * k)],
                       fill=WATER)
-            self.ui_cache["glass"] = img.resize((16, 22), Image.LANCZOS)
+            self.ui_cache["glass"] = img.resize((round(16 * S), round(22 * S)), Image.LANCZOS)
         return self.ui_cache["glass"]
 
     def draw_duck(self, frame):
@@ -1398,13 +1432,14 @@ class Duck:
         sprite = self.art.get(step, wing, eye, beak, self.dir, sq, tilt)
         bob = -abs(math.sin(self.phase)) * 3 if self.walking and self.on_ground() else 0
         bottom = FEET_Y + (SP - GROUND_IN_SPRITE) * DUCK_SCALE + bob
-        x0 = int(W / 2 - DSP / 2)
-        y0 = max(0, min(H - DSP, int(bottom - DSP)))
+        x0 = round((W / 2 - DSP / 2) * S)
+        y0 = max(0, min(PH - PDSP, round((bottom - DSP) * S)))
 
         # soft contact shadow on the ground
         if not airborne or self.y > self.ground - 40:
             d = ImageDraw.Draw(frame, "RGBA")
-            d.ellipse([W / 2 - 20, FEET_Y - 2, W / 2 + 20, FEET_Y + 3], fill=(40, 50, 90, 45))
+            d.ellipse([(W / 2 - 20) * S, (FEET_Y - 2) * S, (W / 2 + 20) * S, (FEET_Y + 3) * S],
+                      fill=(40, 50, 90, 45))
         frame.alpha_composite(sprite, (x0, y0))
 
         # small glass beside the duck during a water reminder
@@ -1412,7 +1447,7 @@ class Duck:
             gx = W / 2 - self.dir * 38
             gy = FEET_Y - 12 + math.sin(now * 5) * 2
             g = self.glass_image()
-            frame.alpha_composite(g, (int(gx - 8), int(gy - 11)))
+            frame.alpha_composite(g, (round((gx - 8) * S), round((gy - 11) * S)))
 
     def run(self):
         self.root.mainloop()
