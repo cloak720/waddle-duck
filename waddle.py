@@ -26,17 +26,16 @@ W, H = 300, 300          # overlay window size
 FEET_Y = H - 8           # where the duck's feet touch the ground (canvas coords)
 TICK_MS = 22
 
-BODY = (246, 215, 118)        # soft butter yellow
-BODY_SHADE = (236, 199, 98)
-WING_COL = (235, 194, 88)
-BILL = (238, 155, 75)
-BILL_DARK = (214, 124, 52)
-FEET = (229, 138, 60)
-FEET_BACK = (205, 117, 46)
-EYE = (43, 43, 43)
-INK = "#2b2b2b"
-MUTED = "#6b6b6b"
-WATER = "#7cc4ea"
+NAVY = (43, 58, 110)          # doodle line colour
+BODY = (255, 255, 255)
+BEAK = (247, 183, 51)
+BEAK_DARK = (229, 146, 34)
+FEET = (247, 192, 62)
+BLUSH = (248, 168, 150)
+EYE = NAVY
+INK = "#2b3a6e"
+MUTED = "#6c7699"
+WATER = "#8ec5ff"
 FONT = "Segoe UI"
 FONT_SEMI = "Segoe UI Semibold"
 
@@ -191,53 +190,84 @@ class DuckArt:
         def pts(*p):
             return [((x + ox) * SS, (y + oy) * SS) for x, y in p]
 
+        lw = int(2.4 * SS)       # doodle line width
+
         # ---- legs & feet (step: -1 standing, else 0..7 walk cycle) ----
         if step < 0:
             swing, la, lb = 0, 0, 0
         else:
             a = step / 8 * math.tau
             swing, la, lb = math.sin(a) * 8, max(0, math.sin(a)) * 6, max(0, -math.sin(a)) * 6
-        for fx, lift, col in ((52 - swing, lb, FEET_BACK), (66 + swing, la, FEET)):
-            dr.line(pts((fx, 110), (fx, 123 - lift)), fill=col, width=3 * SS)
-            dr.ellipse(B(fx - 3, 120 - lift, fx + 12, 127 - lift), fill=col)
+        for fx, lift in ((46 - swing, lb), (66 + swing, la)):
+            dr.line(pts((fx, 108), (fx, 121 - lift)), fill=NAVY, width=7 * SS)
+            dr.line(pts((fx, 108), (fx, 121 - lift)), fill=FEET, width=int(2.6 * SS))
+            dr.rounded_rectangle(B(fx - 4, 119 - lift, fx + 13, 127 - lift), radius=4 * SS,
+                                 fill=FEET, outline=NAVY, width=lw)
 
-        # ---- one soft silhouette: tail + body + head ----
-        dr.polygon(pts((18, 88), (2, 58), (12, 56), (42, 74)), fill=BODY)
-        dr.ellipse(B(2, 54, 14, 64), fill=BODY)                    # rounded tail tip
-        dr.ellipse(B(14, 64, 108, 118), fill=BODY)
-        dr.ellipse(B(58, 14, 108, 64), fill=BODY)
-        dr.ellipse(B(64, 40, 102, 86), fill=BODY)                  # neck
+        # ---- one chubby silhouette with a single outer outline ----
+        def ell(cx, cy, rx, ry, rot, g=0.0):
+            r = math.radians(rot)
+            out = []
+            for i in range(64):
+                t = i / 64 * math.tau
+                x, y = (rx + g) * math.cos(t), (ry + g) * math.sin(t)
+                out.append((cx + x * math.cos(r) - y * math.sin(r),
+                            cy + x * math.sin(r) + y * math.cos(r)))
+            return pts(*out)
+
+        g = lw / SS
+        # navy pass (grown by the line width), then white pass -> one clean outline
+        for fill, grow in ((NAVY, g), (BODY, 0)):
+            dr.polygon(ell(20, 70, 18, 8, 38, grow), fill=fill)          # tail flick
+            dr.ellipse(B(10 - grow, 58 - grow, 104 + grow, 120 + grow), fill=fill)   # body
+            dr.ellipse(B(58 - grow, 38 - grow, 100 + grow, 86 + grow), fill=fill)    # neck
+            dr.ellipse(B(54 - grow, 10 - grow, 104 + grow, 62 + grow), fill=fill)    # head
 
         # ---- wing (own layer so it can rotate) ----
         layer = Image.new("RGBA", big.size, (0, 0, 0, 0))
-        ImageDraw.Draw(layer).ellipse(B(34, 76, 80, 100), fill=WING_COL)
-        angle = {0: 0, 1: -35, 2: -65}[wing]
+        ld = ImageDraw.Draw(layer)
+        ld.polygon(ell(58, 86, 27, 12, 14, g), fill=NAVY)
+        ld.polygon(ell(58, 86, 27, 12, 14), fill=BODY)
+        ld.line(pts((36, 82), (28, 76)), fill=NAVY, width=lw)       # feather flicks
+        ld.line(pts((40, 90), (32, 88)), fill=NAVY, width=lw)
+        angle = {0: 0, 1: -22, 2: -42}[wing]
         if angle:
             layer = layer.rotate(angle, resample=Image.BICUBIC,
-                                 center=((76 + ox) * SS, (84 + oy) * SS))
+                                 center=((82 + ox) * SS, (90 + oy) * SS))
         big.alpha_composite(layer)
 
-        # ---- bill ----
+        # ---- beak ----
         if beak:
-            dr.ellipse(B(100, 46, 122, 58), fill=BILL_DARK)
-            dr.ellipse(B(100, 34, 128, 46), fill=BILL)
+            dr.rounded_rectangle(B(96, 44, 118, 56), radius=6 * SS, fill=BEAK_DARK,
+                                 outline=NAVY, width=lw)
+            dr.rounded_rectangle(B(96, 32, 124, 44), radius=6 * SS, fill=BEAK,
+                                 outline=NAVY, width=lw)
         else:
-            dr.ellipse(B(100, 37, 128, 51), fill=BILL)
+            dr.rounded_rectangle(B(96, 36, 124, 49), radius=6 * SS, fill=BEAK,
+                                 outline=NAVY, width=lw)
+            dr.line(pts((101, 43), (118, 43)), fill=NAVY, width=int(1.6 * SS))
+
+        # ---- blush ----
+        dr.ellipse(B(78, 46, 91, 53), fill=BLUSH)
 
         # ---- eye ----
-        ex, ey = 88, 34
+        ex, ey = 86, 33
         if eye in ("open", "wide"):
-            r = 5 if eye == "wide" else 3.6
+            r = 3.6 if eye == "wide" else 2.8
             dr.ellipse(B(ex - r, ey - r, ex + r, ey + r), fill=EYE)
-            if eye == "wide":
-                dr.ellipse(B(ex - 1, ey - 3, ex + 1.5, ey - 0.5), fill="white")
         elif eye == "happy":
-            dr.arc(B(ex - 5, ey - 2, ex + 5, ey + 6), 200, 340, fill=EYE, width=int(2.2 * SS))
+            dr.arc(B(ex - 5, ey - 2, ex + 5, ey + 6), 200, 340, fill=EYE, width=lw)
         elif eye in ("blink", "sleep"):
-            dr.arc(B(ex - 5, ey - 6, ex + 5, ey + 3), 20, 160, fill=EYE, width=int(2.2 * SS))
+            dr.arc(B(ex - 5, ey - 6, ex + 5, ey + 3), 20, 160, fill=EYE, width=lw)
         elif eye == "dizzy":
-            dr.line(pts((ex - 4, ey - 4), (ex + 4, ey + 4)), fill=EYE, width=2 * SS)
-            dr.line(pts((ex - 4, ey + 4), (ex + 4, ey - 4)), fill=EYE, width=2 * SS)
+            dr.line(pts((ex - 4, ey - 4), (ex + 4, ey + 4)), fill=EYE, width=lw)
+            dr.line(pts((ex - 4, ey + 4), (ex + 4, ey - 4)), fill=EYE, width=lw)
+
+        # ---- doodle motion marks when excited ----
+        if eye in ("wide", "dizzy"):
+            for (x1, y1), (x2, y2) in (((40, 22), (32, 16)), ((44, 12), (38, 4)),
+                                       ((110, 12), (116, 4)), ((114, 22), (122, 18))):
+                dr.line(pts((x1, y1), (x2, y2)), fill=NAVY, width=lw)
 
         img = big.resize((SP, SP), Image.LANCZOS)
 
@@ -723,7 +753,7 @@ class Duck:
         r = random.uniform
         if kind == "dust":
             p = dict(x=fx + r(-6, 6), y=fy - r(0, 6), vx=-self.dir * r(0.3, 1.8), vy=-r(0.2, 1.0),
-                     g=0.0, life=24, size=r(4, 8), color="#e9e5dc")
+                     g=0.0, life=24, size=r(4, 8), color="#dfe4f5")
         elif kind == "confetti":
             p = dict(x=hx, y=hy, vx=r(-5, 5), vy=r(-10, -4), g=0.35, life=80, size=r(3, 5),
                      color=random.choice(CONFETTI))
@@ -735,7 +765,7 @@ class Duck:
                      text=random.choice(["♪", "♫"]), color=random.choice(CONFETTI))
         elif kind == "z":
             p = dict(x=hx + self.dir * 10, y=hy, vx=self.dir * 0.6, vy=-0.8, g=0.0, life=70,
-                     size=9, text="z", color="#9aa5c4", grow=True)
+                     size=9, text="z", color="#2b3a6e", grow=True)
         elif kind == "heart":
             p = dict(x=hx + r(-15, 15), y=hy, vx=r(-1.5, 1.5), vy=-r(1.5, 3), g=0.02, life=50,
                      size=r(11, 15), text=text, color=color)
@@ -789,7 +819,7 @@ class Duck:
                 if k == "text":
                     t_id = c.create_text(x, y, text=p["text"], font=(FONT_SEMI, 9), fill=INK)
                     x1, y1, x2, y2 = c.bbox(t_id)
-                    pill = self.rrect(x1 - 8, y1 - 3, x2 + 8, y2 + 3, 9, fill="white", outline="")
+                    pill = self.rrect(x1 - 8, y1 - 3, x2 + 8, y2 + 3, 9, fill="white", outline=INK, width=1.5)
                     c.tag_lower(pill, t_id)
                 else:
                     c.create_text(x, y, text=p["text"], font=(FONT, size), fill=p["color"])
@@ -1016,15 +1046,14 @@ class Duck:
         return self.c.create_polygon(pts, smooth=True, **kw)
 
     def bubble(self, x1, y1, x2, y2):
-        """Clean white card with a soft shadow and a small tail."""
+        """White card with a thin navy doodle outline and a small tail."""
         c = self.c
         tip_x = W / 2 + self.dir * 22
-        self.rrect(x1 + 1, y1 + 3, x2 + 1, y2 + 3, 16, fill="#d9d9d9", tags="bubble")
-        c.create_polygon(W / 2 - 9, y2 + 2, W / 2 + 9, y2 + 2, tip_x + 1, y2 + 17,
-                         fill="#d9d9d9", outline="", tags="bubble")
-        self.rrect(x1, y1, x2, y2, 16, fill="white", outline="", tags="bubble")
-        c.create_polygon(W / 2 - 9, y2 - 1, W / 2 + 9, y2 - 1, tip_x, y2 + 14,
+        self.rrect(x1, y1, x2, y2, 16, fill="white", outline=INK, width=2, tags="bubble")
+        c.create_polygon(W / 2 - 9, y2 - 2, W / 2 + 9, y2 - 2, tip_x, y2 + 14,
                          fill="white", outline="", tags="bubble")
+        c.create_line(W / 2 - 9, y2, tip_x, y2 + 14, fill=INK, width=2)
+        c.create_line(W / 2 + 9, y2, tip_x, y2 + 14, fill=INK, width=2)
 
     def draw_toast(self, text):
         c = self.c
@@ -1049,7 +1078,7 @@ class Duck:
             title = "Time for a break"
             body = "Stand up, stretch, rest your eyes"
             done_label = "Done"
-            accent = "#a8d5ba"
+            accent = "#f7c03e"
 
         c.create_oval(34, top + 20, 42, top + 28, fill=accent, outline="")
         c.create_text(50, top + 24, text=title, anchor="w", font=(FONT_SEMI, 12), fill=INK)
@@ -1062,15 +1091,15 @@ class Duck:
             for i in range(goal):
                 x = 38 + i * gap
                 c.create_oval(x - 4, top + 66, x + 4, top + 74,
-                              fill=WATER if i < n else "#ececec", outline="")
+                              fill=WATER if i < n else "white", outline=INK, width=1.5)
 
         def button(x1, label, tag, fill, fg):
             y1 = top + 80
-            self.rrect(x1, y1, x1 + 100, y1 + 24, 12, fill=fill, outline="", tags=tag)
+            self.rrect(x1, y1, x1 + 100, y1 + 24, 12, fill=fill, outline=INK, width=2, tags=tag)
             c.create_text(x1 + 50, y1 + 12, text=label, font=(FONT_SEMI, 9), fill=fg, tags=tag)
 
         button(W - 34 - 100, done_label, "btn_done", INK, "white")
-        button(W - 34 - 210, "Later", "btn_snooze", "#f0f0f0", INK)
+        button(W - 34 - 210, "Later", "btn_snooze", "white", INK)
 
     def draw_duck(self):
         c = self.c
@@ -1133,7 +1162,7 @@ class Duck:
             gx = W / 2 - self.dir * 74
             gy = FEET_Y - 20 + math.sin(now * 5) * 2
             c.create_polygon(gx - 9, gy - 14, gx + 9, gy - 14, gx + 7, gy + 14, gx - 7, gy + 14,
-                             fill="#eef7fc", outline="", tags="duck")
+                             fill="white", outline=INK, width=2, tags="duck")
             c.create_polygon(gx - 7.5, gy - 3, gx + 7.5, gy - 3, gx + 6, gy + 12, gx - 6, gy + 12,
                              fill=WATER, outline="", tags="duck")
 
