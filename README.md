@@ -1,16 +1,16 @@
 # Waddle
 
-A small, minimalist duck that reminds you to **drink water** and **take breaks** —
+A small cartoon duck that reminds you to **drink water** and **take breaks** —
 then gets out of your way.
 
 Waddle stays hidden off-screen. When a reminder is due it runs in along the taskbar,
-asks nicely, and runs back off the edge of the screen once you tap **Done** or **Later**.
+asks nicely, and runs back off the edge of the screen once you tap **I drank it** or **Snooze 5m**.
 
 - Water reminders (default every 30 min) with a daily glass counter
 - Break reminders (default every 60 min) — stand up, stretch, rest your eyes
-- **Done** logs it, **Later** snoozes for 5 minutes — either way the duck leaves
+- **I drank it** → it leaves until the next water interval; **Snooze 5m** → it leaves and comes back in exactly 5 minutes
 - Lives in the system tray between reminders
-- Soft, flat, minimalist duck with smooth animation
+- Tiny doodle-style duck (about taskbar height) with smooth cartoon animation
 - Click the duck for a little trick, or grab it and toss it
 - Optional "Start with Windows"
 
@@ -27,7 +27,7 @@ pythonw waddle.py
 | --- | --- |
 | Tray icon → **Show Waddle** | Call the duck over for a quick visit |
 | Tray icon menu | Remind now, log a glass, intervals, pause, sound, start with Windows, quit |
-| Reminder → **Done** / **Later** | Log it or snooze 5 min; the duck runs off-screen |
+| Reminder → **I drank it** / **Snooze 5m** | Runs off-screen; comes back at the next interval or in exactly 5 min |
 | Click duck | Little trick + today's water count |
 | Right-click duck | Same options as the tray, plus **Go hide** |
 
