@@ -46,7 +46,7 @@ Settings and today's counts are saved to `~/.waddle_duck.json`.
 ## Tests
 
 ```powershell
-python submission/test_flow.py
+python tests/test_flow.py
 ```
 
 Drives the real app with a temporary settings file and a fast-forwarded reminder

@@ -1057,6 +1057,46 @@ class Art:
         return out
 
 
+def draw_glass(level=0.62, wave=0.0):
+    """A little glass of water (logical 20x26 px) at physical resolution."""
+    ss = 3
+    k = S * ss
+    img = Image.new("RGBA", (round(20 * S) * ss, round(26 * S) * ss), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    P = lambda x, y: (x * k, y * k)
+    x1, x2, top, bot, inset, lw = 2.5, 17.5, 3.0, 24.0, 1.6, 1.5
+    d.polygon([P(x1, top), P(x2, top), P(x2 - inset, bot), P(x1 + inset, bot)], fill=NAVY + (255,))
+    d.polygon([P(x1 + lw, top + 0.2), P(x2 - lw, top + 0.2), P(x2 - inset - lw * 0.8, bot - lw),
+               P(x1 + inset + lw * 0.8, bot - lw)], fill=(236, 246, 255, 255))
+    if level > 0.02:
+        wy = bot - lw - (bot - top - 2.5) * level
+        pts = [P(lerp(x1 + lw + 0.2, x2 - lw - 0.2, i / 12), wy + math.sin(i / 12 * 5 + wave) * 0.7)
+               for i in range(13)]
+        pts += [P(x2 - inset - lw * 0.8, bot - lw), P(x1 + inset + lw * 0.8, bot - lw)]
+        d.polygon(pts, fill=WATER + (255,))
+    d.line([P(x1 + 3.6, top + 3.5), P(x1 + 4.4, bot - 5)], fill=(255, 255, 255, 230),
+           width=max(1, int(1.4 * k)))
+    return img.reduce(ss)
+
+
+def draw_cup(steam=0.0):
+    """A warm mug with wisps of steam (logical 26x28 px)."""
+    ss = 3
+    k = S * ss
+    img = Image.new("RGBA", (round(26 * S) * ss, round(28 * S) * ss), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    B = lambda *v: [a * k for a in v]
+    d.ellipse(B(13.5, 13, 23, 21.5), outline=NAVY + (255,), width=int(1.8 * k))
+    d.rounded_rectangle(B(3, 11, 18, 26), radius=3.2 * k, fill=NAVY + (255,))
+    d.rounded_rectangle(B(4.5, 12.5, 16.5, 24.5), radius=2 * k, fill=(255, 238, 214, 255))
+    d.rectangle(B(4.5, 12.5, 16.5, 15), fill=(156, 98, 62, 255))
+    d.ellipse(B(7, 17, 9.5, 19.5), fill=(255, 150, 162, 255))
+    for i, x in enumerate((7.5, 12.5)):
+        pts = [((x + math.sin(j / 9 * 5 + steam + i * 2) * 1.4) * k, (9.5 - j / 9 * 8) * k) for j in range(10)]
+        d.line(pts, fill=(150, 160, 190, 200), width=int(1.3 * k), joint="curve")
+    return img.reduce(ss)
+
+
 class Particle:
     __slots__ = ("kind", "x", "y", "vx", "vy", "g", "life", "max", "size", "color", "rot", "vr", "drag")
 
@@ -1071,7 +1111,8 @@ class Particle:
 # --------------------------------------------------------------------------- #
 W, H = 260, 214            # overlay window size (logical px)
 GROUND = H - 5             # feet line inside the window
-DUCK_ROOM = 82             # space the duck needs above its feet
+DUCK_ZOOM = 1.1            # duck drawing size (1.0 = original art size)
+DUCK_ROOM = 90             # space the duck needs above its feet
 GRAVITY = 1900.0           # logical px / s^2
 WALK_SPEED, RUN_SPEED, EXIT_SPEED = 72.0, 270.0, 320.0
 ACCEL, DECEL = 1300.0, 1000.0
@@ -1095,7 +1136,7 @@ class Duck:
         self.c = tk.Canvas(self.root, width=self.PW, height=self.PH, highlightthickness=0, bd=0)
         self.c.pack()
 
-        self.painter = DuckPainter(S)
+        self.painter = DuckPainter(S * DUCK_ZOOM)
         self.art = Art(S)
         self.win = LayeredWindow(self.root, self.PW, self.PH)
         try:
@@ -1139,6 +1180,7 @@ class Duck:
         self.expr_until = 0.0
         self.extra_wing = 0.0
         self.extra_head = 0.0
+        self.prop = None                # glass / mug beside the duck during a reminder
         self.next_blink = time.perf_counter() + 2.5
         self.blink_at = -1.0
         self.double_blink = False
@@ -1176,6 +1218,7 @@ class Duck:
         self.next_busy_check = 0.0
         self.busy = False
         self.last_t = time.perf_counter()
+        self.last_awake = time.monotonic()   # detects the PC sleeping
         self.frame_ms = collections.deque(maxlen=120)
 
         self.build_menu()
@@ -1619,7 +1662,12 @@ class Duck:
         yield 0.36
         self.bubble_on = True
         self.expr = None
-        gestures = ["hop", "wave", "look", "tap", "tilt"]
+        px = self.x + self.dir * 30
+        if not (self.wl + 20 < px < self.wr - 20):
+            px = self.x - self.dir * 30
+        self.prop = {"kind": kind, "x": px, "alpha": 0.0, "level": 0.7, "drink": False}
+        gestures = ["hop", "wave", "look", "tap", "tilt", "point", "march",
+                    "sip" if kind == "water" else "stretch"]
         while True:
             yield random.uniform(3.2, 5.5)
             if self.dragging or self.air > 0:
@@ -1641,12 +1689,30 @@ class Duck:
             elif g == "tilt":
                 self.extra_head = 9
                 self.timer(0.7, lambda: setattr(self, "extra_head", 0.0))
+            elif g == "point":                      # gesture up at the question
+                self.extra_wing = 1.2
+                self.extra_head = -12
+                self.timer(1.0, lambda: (setattr(self, "extra_wing", 0.0), setattr(self, "extra_head", 0.0)))
+            elif g == "march":                      # little steps on the spot
+                for i in range(3):
+                    self.timer(i * 0.32, lambda: self.hop(5))
+            elif g == "sip":                        # lean toward the glass
+                self.extra_head = 12
+                self.bill_until = now + 0.3
+                self.timer(0.8, lambda: setattr(self, "extra_head", 0.0))
+            elif g == "stretch":                    # demonstrate the break
+                self.expr, self.expr_until = "happy", now + 1.0
+                self.squash_hold = 1.14
+                self.extra_wing = 1.25
+                self.timer(0.9, lambda: (setattr(self, "squash_hold", 1.0), setattr(self, "extra_wing", 0.0)))
 
     def script_done(self, kind):
         self.interruptible = False
         now = time.perf_counter()
         yield 0.12
         if kind == "water":
+            if self.prop and self.prop["kind"] == "water":
+                self.prop["drink"] = True
             n, g = self.cfg["water_count"], self.cfg["daily_goal"]
             goal = n == g
             self.celebrate(big=goal)
@@ -1765,6 +1831,7 @@ class Duck:
             self.queue.insert(0, self.reminder)
             self.reminder = None
         self.bubble_on = False
+        self.prop = None
         self.goal_x = None
         self.vx = self.vair = self.air = 0.0
         self.toast = None
@@ -1818,17 +1885,21 @@ class Duck:
     def emit(self, kind, spread=10):
         r = random.uniform
         hx = self.x + self.facing.x * 10
-        hy = self.wb - self.air - 46
+        hy = self.wb - self.air - 50
         fx = self.x - self.dir * 6
         fy = self.wb - 2
         if kind == "dust":
             p = Particle("dust", fx + r(-4, 4), fy - r(0, 3), -self.dir * r(10, 60), -r(8, 30), -20,
                          r(0.35, 0.55), size=r(0.45, 0.8))
         elif kind == "confetti":
-            p = Particle("confetti", hx, hy, r(-170, 170), r(-430, -200), 900, r(1.1, 1.7),
+            side = random.choice((-1, 1))
+            p = Particle("confetti", hx + side * r(4, 14), hy - 12, side * r(70, 220), r(-400, -200), 900,
+                         r(1.1, 1.7),
                          color=random.choice(CONFETTI), vr=r(-720, 720), drag=1.6)
         elif kind == "drop":
-            p = Particle("drop", hx, hy, r(-120, 120), r(-360, -180), 1100, r(0.8, 1.1), size=r(0.7, 1.0))
+            side = random.choice((-1, 1))
+            p = Particle("drop", hx + side * r(4, 12), hy - 10, side * r(60, 150), r(-340, -180), 1100,
+                         r(0.8, 1.1), size=r(0.7, 1.0))
         elif kind == "heart":
             p = Particle("heart", hx + r(-spread, spread), hy - 4, r(-25, 25), r(-90, -55), -10, r(0.9, 1.2),
                          size=r(0.75, 1.05))
@@ -1838,7 +1909,7 @@ class Duck:
         elif kind == "z":
             p = Particle("z", hx + self.dir * 8, hy - 6, self.dir * 18, -34, 0, 1.3, size=0.7)
         elif kind == "bang":
-            p = Particle("bang", self.x + self.dir * 16, self.wb - 72, 0, -30, 0, 0.9, size=1.0)
+            p = Particle("bang", self.x + self.dir * 16, self.wb - 78, 0, -30, 0, 0.9, size=1.0)
         else:
             return
         self.particles.append(p)
@@ -1872,6 +1943,7 @@ class Duck:
         """One step. Returns the delay (ms) until the next tick."""
         dt = clamp(t0 - self.last_t, 0.0, 0.05)
         self.last_t = t0
+        self.check_wake()
         self.check_reminders()
 
         if self.mode == "hidden":
@@ -1895,6 +1967,20 @@ class Duck:
         spent = time.perf_counter() - t0
         self.frame_ms.append(spent * 1000)
         return max(1, int((1 / FPS - spent) * 1000))
+
+    WAKE_GAP = 5 * 60   # a pause this long between ticks means the PC was asleep
+
+    def check_wake(self):
+        """After sleep/hibernate, start both countdowns fresh instead of
+        firing every reminder that 'expired' while the PC was off."""
+        now = time.monotonic()
+        gap, self.last_awake = now - self.last_awake, now
+        if gap < self.WAKE_GAP:
+            return
+        for kind in KINDS:
+            if kind != self.reminder:
+                self.schedule.restart(kind)
+        self.queue = [k for k in self.queue if k == self.reminder]
 
     def check_reminders(self):
         now = time.monotonic()
@@ -1982,7 +2068,21 @@ class Duck:
         if dt > 0:
             self.ax = lerp(self.ax, (self.vx - prev_vx) / dt, min(1, dt * 12))
 
+    def update_prop(self, dt):
+        pr = self.prop
+        if not pr:
+            return
+        if pr["drink"]:
+            pr["level"] = max(0.0, pr["level"] - dt * 0.9)
+            if pr["level"] <= 0:
+                pr["drink"] = False
+        want = 1.0 if (self.reminder == pr["kind"] or pr["drink"]) and self.mode != "leaving" else 0.0
+        pr["alpha"] += clamp(want - pr["alpha"], -dt * 4, dt * 5)
+        if pr["alpha"] <= 0 and want == 0:
+            self.prop = None
+
     def animate(self, dt, now):
+        self.update_prop(dt)
         on_ground = self.air <= 0 and not self.dragging
         speed = abs(self.vx) if on_ground else 0.0
         moving = speed > 6
@@ -2148,6 +2248,15 @@ class Duck:
             frame.alpha_composite(s2, (round(W / 2 * S - sw / 2), round(gy - (H - GROUND) * S - shh / 2 + 1)))
 
         self.draw_particles(frame, wx, wy, back=True)
+        if self.prop and self.prop["alpha"] > 0.01:
+            pr = self.prop
+            px = pr["x"] - wx
+            gy = self.wb - wy - (H - GROUND)            # ground line inside the window
+            if pr["kind"] == "water":
+                img, pos = draw_glass(pr["level"], now * 4), (px - 10, gy - 26 + math.sin(now * 3) * 0.6)
+            else:
+                img, pos = draw_cup(now * 3), (px - 13, gy - 28)
+            self._paste_clipped(frame, fade(img, smoothstep(pr["alpha"])), round(pos[0] * S), round(pos[1] * S))
         duck = self.painter.paint(self.build_pose(now))
         ax, ay = self.painter.anchor
         frame.alpha_composite(duck, (round(W / 2 * S - ax), round(feet_y * S - ay)))

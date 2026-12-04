@@ -5,5 +5,4 @@ build/
 dist/
 *.spec
 
-.claude/
 submission/
